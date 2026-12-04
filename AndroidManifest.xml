@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Stardust（星尘）：一个 Vector / LSPosed 模块。注入微信，把聊天输入栏、底栏和各种弹出界面换成液态玻璃；删东西、发消息、撤回时有粒子动画；内置防撤回（移植自 WeKit，GPL-3.0）。本身没有界面，也不联网。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.xiao.stardust">
+
+    <application
+        android:label="星尘"
+        android:hasCode="true"
+        android:allowBackup="false">
+        <meta-data android:name="xposedmodule" android:value="true"/>
+        <meta-data android:name="xposeddescription"
+            android:value="微信换上液态玻璃（输入栏、底栏、菜单、对话框、弹出面板）；删除、发消息、撤回时有粒子动画；内置防撤回（移植自 WeKit）。作用域只勾微信，勾完重启微信。 Liquid glass, particle effects and built-in anti-recall (ported from WeKit) for WeChat. Scope: WeChat only; restart WeChat after enabling."/>
+        <meta-data android:name="xposedminversion" android:value="82"/>
+        <meta-data android:name="xposedscope" android:resource="@array/scope"/>
+    </application>
+</manifest>

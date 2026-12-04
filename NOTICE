@@ -1,0 +1,24 @@
+Stardust
+Copyright 2026 xiao
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License, version 3, as published by the
+Free Software Foundation (see LICENSE). It is distributed WITHOUT ANY WARRANTY;
+without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE.
+
+The built-in anti-recall (src/dev/xiao/stardust/AntiRecall.java) is a Java port
+of code from WeKit, https://github.com/Ujhhgtg/WeKit , which is licensed under
+GPL-3.0. That is why the project as a whole is GPL-3.0.
+
+It also contains code derived from the projects below, under licences that are
+compatible with GPL-3.0. Details of what was taken and what was changed are in
+THIRD_PARTY_NOTICES.md; full licence texts are in the licenses/ directory.
+
+  Ujhhgtg/WeKit                    GPL-3.0      Copyright (C) WeKit contributors
+  Kyant0/AndroidLiquidGlass        Apache-2.0   Copyright 2025 Kyant
+  Kyant0/Shapes                    Apache-2.0   Copyright Kyant
+  Abdullajon1881/LiquidGlass       Apache-2.0   Copyright 2026 LiquidGlass contributors
+  QmDeve/AndroidLiquidGlassView    MIT          Copyright 2025-2026 Donny Yang; Copyright (c) 2025 QmDeve
+  iyinchao/liquid-glass-studio     MIT          Copyright (c) 2024 Charles Yin
+  liuran001/WeChat-LiquidGlass     MIT          Copyright (c) 2026 liuran001
