@@ -14,5 +14,7 @@ final class R {
         static final int stardust = 0x7e0a0003;
         /** 这个控件往上的容器已经改成不裁孩子了。 */
         static final int stardust_free = 0x7e0a0004;
+        /** 这个输入框已经挂上“字变了”的通知，挂着的是替它管事的那个对象。 */
+        static final int stardust_text = 0x7e0a0005;
     }
 }

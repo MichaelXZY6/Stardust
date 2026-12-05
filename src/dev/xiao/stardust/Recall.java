@@ -171,7 +171,7 @@ final class Recall {
             // 你这会儿没在看这条消息（不在这个聊天里、微信在后台、或者它滚出屏幕了）。定下的做法（2026-12-04）：没看到动画的，等你看到这条消息时补演一遍。
             // 先等一下 WeKit 做记号：它留住了才记，没留住的微信自己已经换成提示了，没什么可演
             MAIN.postDelayed(() -> {
-                if (keptMark(map)) missed(svr, text, 0);
+                if (keptMark(map)) missed(svr, text, talkerOf(map), 0);
             }, 250);
             return;
         }
@@ -181,7 +181,7 @@ final class Recall {
             Main.i("recall: the recalled message (type " + Rows.type(m) + ") is one of yours, nothing to play here");
             return;
         }
-        play(list, row, new Wx(svr, text, map, 0));
+        play(list, row, new Wx(svr, text, map, 0, talkerOf(map)));
     }
 
     /** 这条留没留住（内置的防撤回或者 WeKit）：看通知结果里的类型是不是被抹掉了。 */
@@ -221,19 +221,20 @@ final class Recall {
      * 补演一条当时没看到的撤回。定下的做法（2026-12-04）：点进来应该先看到“对方撤回了一条消息”那行字，过两秒，再演动画。
      * 所以这里不演“消息碎掉”那一半：这一行一露面就换成提示字，停两秒（recall.replayHold），字吹走，被留住的消息从粒子拼出来。
      * 一次进来有好几条：提示字同时都在，动画每隔 0.3 秒（recall.stagger）开演一条。
+     *
+     * 你又定的（2026-12-04 夜）：“不是一点开聊天框就直接触发粒子动画，要滑到那条需要触发动画的位置才会，不然用户看空气啊”。
+     * 所以这里只是把这一行换成提示字（不管它这会儿在不在你眼前），两秒从“提示字真的露在屏幕上”那一刻才开始数；
+     * 没数够就滑走了、被别的页面盖住了，重新数；这一行被列表收走了，就当没发生过，下次它再出现时从头来（不算一次机会）。
      */
     static boolean replay(ViewGroup list, View row, Who who) {
         final Session s = new Session(list, who);
         live.add(s);
-        final long now = SystemClock.uptimeMillis(), hold = (long) (Tune.f("recall.replayHold", 2.0f) * 1000);
-        final long at = Math.max(now + hold, nextReplayAt + (long) Math.max(60f, Tune.f("recall.stagger", 300f)));
-        nextReplayAt = at;
-        return s.startReplay(row, at - now);
+        return s.startReplay(row);
     }
 
     // ----------------------------------------------------------------- 没看到的：记下来，看到时补演
 
-    private static final java.util.LinkedHashMap<Long, String[]> pending = new java.util.LinkedHashMap<>();    // 消息编号 -> {记下的时间, 已经演过几次, 提示字}
+    private static final java.util.LinkedHashMap<Long, String[]> pending = new java.util.LinkedHashMap<>();    // 消息编号 -> {记下的时间, 已经演过几次, 提示字, 是哪个聊天里的}
     private static final java.util.HashMap<Long, Integer> sight = new java.util.HashMap<>();
     private static File store;
     private static boolean looping;
@@ -244,21 +245,23 @@ final class Recall {
             store = new File(app.getFilesDir(), "stardust-recalls");
             if (!store.isFile()) return;
             for (String line : new String(Files.readAllBytes(store.toPath()), StandardCharsets.UTF_8).split("\n")) {
-                final String[] f = line.split("\t", 4);
-                if (f.length == 4) pending.put(Long.parseLong(f[0]), new String[]{f[1], f[2], f[3]});
+                final String[] f = line.split("\t", 5);                 // 第五格（是哪个聊天里的）是后加的，老记录没有
+                if (f.length >= 4) pending.put(Long.parseLong(f[0]), new String[]{f[1], f[2], f[3], f.length > 4 ? f[4].trim() : ""});
             }
+            previews();
         } catch (Throwable t) {
             Main.w("recall: cannot read the waiting list: " + t);
         }
     }
 
     private static void save() {
+        previews();
         if (store == null) return;
         try {
             final StringBuilder b = new StringBuilder();
             for (Map.Entry<Long, String[]> e : pending.entrySet()) {
                 final String[] v = e.getValue();
-                b.append(e.getKey()).append('\t').append(v[0]).append('\t').append(v[1]).append('\t').append(v[2]).append('\n');
+                b.append(e.getKey()).append('\t').append(v[0]).append('\t').append(v[1]).append('\t').append(v[2]).append('\t').append(v[3]).append('\n');
             }
             Files.write(store.toPath(), b.toString().getBytes(StandardCharsets.UTF_8));
         } catch (Throwable t) {
@@ -267,15 +270,32 @@ final class Recall {
     }
 
     /** 留住了、但你没看到动画：记下，等这条消息出现在你眼前时再演。 */
-    private static void missed(long svr, String text, int tries) {
+    private static void missed(long svr, String text, String talker, int tries) {
         if (pending.containsKey(svr) || Tune.f("recall.replay", 1f) < 0.5f || own(text)) return;
         for (long r : recent) if (r == svr && tries == 0) return;
-        pending.put(svr, new String[]{String.valueOf(System.currentTimeMillis()), String.valueOf(tries), text == null ? "" : text.replace('\t', ' ').replace('\n', ' ')});
+        pending.put(svr, new String[]{String.valueOf(System.currentTimeMillis()), String.valueOf(tries), text == null ? "" : text.replace('\t', ' ').replace('\n', ' '),
+                talker == null ? "" : talker.replace('\t', ' ').replace('\n', ' ').trim()});
         while (pending.size() > 60) pending.remove(pending.keySet().iterator().next());
         save();
         Main.i("recall: kept, but you were not looking; will play when you see that message (" + pending.size() + " waiting)");
         loop(350);
     }
+
+    /** 这条撤回通知是哪个聊天里的（通知里自带；读不到就空着，那样主页那一行不动）。 */
+    private static String talkerOf(Map<?, ?> map) {
+        try {
+            final Object v = map == null ? null : map.get(".sysmsg.revokemsg.session");
+            if (v == null && !noTalker) {
+                noTalker = true;
+                Main.i("recall: this notice does not say which chat it belongs to; the preview on the main page will not change for it");
+            }
+            return v == null ? "" : String.valueOf(v).trim();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private static boolean noTalker;
 
     private static void loop(long ms) {
         if (looping || pending.isEmpty()) return;
@@ -321,7 +341,10 @@ final class Recall {
         }
         final View decor = a.getWindow().peekDecorView();
         if (decor == null || !decor.isAttachedToWindow()) return false;
-        for (ViewGroup l : Vanish.lists(decor)) glance(l);
+        for (ViewGroup l : Vanish.lists(decor)) {
+            glance(l);
+            home(l);
+        }
         return true;
     }
 
@@ -331,7 +354,7 @@ final class Recall {
      * 上面那个隔一会儿看一眼的也叫（兜底）。
      */
     static void glance(ViewGroup l) {
-        if (pending.isEmpty() || !Dust.on() || Tune.f("recall", 1f) < 0.5f || Tune.f("recall.replay", 1f) < 0.5f || live.size() >= 12) return;
+        if (pending.isEmpty() || !Dust.on() || Tune.f("recall", 1f) < 0.5f || Tune.f("recall.replay", 1f) < 0.5f || live.size() >= 24) return;
         for (int i = 0; i < l.getChildCount(); i++) {
             final View c = l.getChildAt(i);
             Rows.rowMsgs(c, MS);
@@ -350,21 +373,339 @@ final class Recall {
                 save();
                 continue;
             }
-            if (!inView(l, c)) continue;
-            pending.remove(s);
-            save();
-            recent[recentAt++ % recent.length] = s;
+            if (staged.contains(s) || c.getHeight() == 0) continue;
             int tries = 0;
             try {
                 tries = Integer.parseInt(p[1]);
             } catch (Throwable ignored) {
             }
-            if (replay(l, c, new Wx(s, p[2], null, tries))) Main.i("recall: one you did not see is on screen: note first, then the animation (" + pending.size() + " more waiting)");
+            staged.add(s);                                      // 还留在名单里：真演了（Wx.fired）才划掉
+            if (!replay(l, c, new Wx(s, p[2], null, tries, p[3]))) staged.remove(s);
         }
     }
 
+    private static final java.util.HashSet<Long> staged = new java.util.HashSet<>();     // 已经换成提示字、等着你看到的
+
     private static boolean notice(int type) {
         return Rows.notice(type);
+    }
+
+    private static boolean skipFrame;
+
+    /** 刚把哪一行当场收窄了：这一帧别画（返回 true 的那一次），等排好版再画。 */
+    static boolean skip() {
+        if (!skipFrame) return false;
+        skipFrame = false;
+        return true;
+    }
+
+    // ----------------------------------------------------------------- 主页那一行的预览
+
+    /*
+     * 你指出的（2026-12-04）：“在主页，也应该先显示 xxx 撤回了一条消息，而不是直接就显示出撤回的消息”。
+     * 防撤回把消息留住之后，主页那个聊天的预览还是被撤回的那条消息本身。现在：有一条“留住了、你还没看到”的撤回等着补演时，
+     * 主页上那个聊天的预览换成“xxx 撤回了一条消息”；你点进去看完补演（或者等了七天不再等），预览变回微信自己的。
+     * 只改屏幕上那个字的显示，不动微信的数据。那个聊天后来又来了新消息的，预览归新消息，不换。
+     * 分不出来的一种：被撤回的不是最后一条（先发了甲、又发了乙、撤回甲），预览也会先换成撤回提示，直到你点进去。
+     */
+    private static final java.util.HashMap<String, String[]> previews = new java.util.HashMap<>();              // 哪个聊天 -> {提示字, 记下的时间}
+    private static final java.util.WeakHashMap<View, Object[]> swapped = new java.util.WeakHashMap<>();        // 换过字的那个视图 -> {我们放的字, 原来的字}
+    private static final java.util.WeakHashMap<ViewGroup, Boolean> homes = new java.util.WeakHashMap<>();      // 已经守上的会话列表
+    private static final java.util.WeakHashMap<View, WeakReference<View>> digests = new java.util.WeakHashMap<>();
+    private static final java.util.HashMap<Class<?>, Object[]> textMethods = new java.util.HashMap<>();
+    private static final java.util.HashMap<Class<?>, java.lang.reflect.Field[]> convFields = new java.util.HashMap<>();
+    private static boolean previewSaid, previewOff;
+
+    private static void previews() {
+        previews.clear();
+        for (String[] v : pending.values()) {
+            if (v.length > 3 && !v[3].isEmpty()) previews.put(v[3], new String[]{v[2].isEmpty() ? "对方撤回了一条消息" : v[2], v[0]});
+        }
+    }
+
+    /** 这个列表是不是主页的会话列表：是就守上，以后每一帧画之前把该换的预览换好（所以看不到“先闪一下原消息”）。 */
+    private static void home(ViewGroup l) {
+        if (previewOff || previews.isEmpty() || !(l instanceof android.widget.AbsListView) || homes.containsKey(l)) return;
+        boolean conv = false;
+        for (int i = 0; i < l.getChildCount() && !conv; i++) conv = talker(item(l, l.getChildAt(i))) != null;
+        if (!conv) return;
+        homes.put(l, Boolean.TRUE);
+        final WeakReference<ViewGroup> ref = new WeakReference<>(l);
+        l.getViewTreeObserver().addOnPreDrawListener(() -> {
+            final ViewGroup g = ref.get();
+            if (g == null || previewOff || (previews.isEmpty() && swapped.isEmpty()) || !g.isShown()) return true;
+            try {
+                dress(g);
+            } catch (Throwable t) {
+                previewOff = true;
+                Main.w("recall: preview: " + t);
+            }
+            return true;
+        });
+        try {
+            dress(l);
+        } catch (Throwable t) {
+            previewOff = true;
+            Main.w("recall: preview: " + t);
+        }
+    }
+
+    private static void dress(ViewGroup l) {
+        final boolean on = Tune.f("recall.preview", 1f) > 0.5f;
+        for (int i = 0; i < l.getChildCount(); i++) {
+            final View c = l.getChildAt(i);
+            final Object it = item(l, c);
+            final String u = talker(it);
+            String[] pv = u == null || !on ? null : previews.get(u);
+            if (pv != null && newer(it, pv[1])) pv = null;
+            if (pv == null && swapped.isEmpty()) continue;
+            final View d = digest(c);
+            if (d == null) continue;
+            final CharSequence cur = textOf(d);
+            final Object[] rec = swapped.get(d);
+            if (pv != null) {
+                if (cur == null || !pv[0].contentEquals(cur)) {
+                    if (!setText(d, pv[0])) continue;
+                    swapped.put(d, new Object[]{pv[0], rec != null && cur != null && ((String) rec[0]).contentEquals(cur) ? rec[1] : cur});
+                    if (!previewSaid) {
+                        previewSaid = true;
+                        Main.i("recall: the preview on the main page now shows the recall note (" + d.getClass().getSimpleName() + ")");
+                    }
+                }
+            } else if (rec != null) {
+                swapped.remove(d);
+                if (cur != null && ((String) rec[0]).contentEquals(cur)) setText(d, (CharSequence) rec[1]);   // 还是我们放的字：放回原来的；微信自己已经换过的不碰
+            }
+        }
+    }
+
+    /** 这一行在列表里对应的那条数据。 */
+    private static Object item(ViewGroup list, View child) {
+        try {
+            final android.widget.AbsListView l = (android.widget.AbsListView) list;
+            final android.widget.Adapter a = l.getAdapter();
+            final int pos = l.getPositionForView(child);
+            return a != null && pos >= 0 && pos < a.getCount() ? a.getItem(pos) : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static final java.lang.reflect.Field[] NO_FIELDS = new java.lang.reflect.Field[2];
+
+    private static java.lang.reflect.Field[] fields(Object item) {
+        final Class<?> c = item.getClass();
+        java.lang.reflect.Field[] f = convFields.get(c);
+        if (f != null) return f;
+        f = NO_FIELDS;
+        if (!c.getName().startsWith("java.") && !c.getName().startsWith("android.")) {
+            final java.lang.reflect.Field[] g = new java.lang.reflect.Field[2];
+            final String[] names = {"field_username", "field_conversationTime"};
+            for (int i = 0; i < names.length; i++) {
+                for (Class<?> k = c; k != null && k != Object.class && g[i] == null; k = k.getSuperclass()) {
+                    try {
+                        g[i] = k.getDeclaredField(names[i]);
+                        g[i].setAccessible(true);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            if (g[0] != null) f = g;
+        }
+        convFields.put(c, f);
+        return f;
+    }
+
+    /** 这条数据是哪个聊天；不是会话返回 null。 */
+    private static String talker(Object item) {
+        if (item == null) return null;
+        try {
+            final java.lang.reflect.Field f = fields(item)[0];
+            final Object v = f == null ? null : f.get(item);
+            return v instanceof String && !((String) v).isEmpty() ? (String) v : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 记下撤回之后，这个聊天是不是又来了新消息（那样预览该是新消息）。 */
+    private static boolean newer(Object item, String at) {
+        try {
+            final java.lang.reflect.Field f = fields(item)[1];
+            if (f == null) return false;
+            final long t = ((Number) f.get(item)).longValue();
+            return t > 1000000000000L && t < 10000000000000L && t > Long.parseLong(at);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 会话那一行里显示“最后一条消息”的那个视图：下半行里最宽的那块字。 */
+    private static View digest(View row) {
+        final WeakReference<View> known = digests.get(row);
+        final View k = known == null ? null : known.get();
+        if (k != null && k.isAttachedToWindow()) return k;
+        if (!(row instanceof ViewGroup) || row.getHeight() == 0) return null;
+        final View[] best = {null};
+        final int[] at = new int[2], base = new int[2];
+        row.getLocationOnScreen(base);
+        seek((ViewGroup) row, row, base, at, best, new int[]{120});
+        if (best[0] != null) digests.put(row, new WeakReference<>(best[0]));
+        return best[0];
+    }
+
+    private static void seek(ViewGroup g, View row, int[] base, int[] at, View[] best, int[] budget) {
+        for (int i = 0; i < g.getChildCount() && budget[0]-- > 0; i++) {
+            final View v = g.getChildAt(i);
+            if (v.getVisibility() != View.VISIBLE) continue;
+            if (v instanceof ViewGroup && !(v instanceof android.widget.TextView)) {
+                seek((ViewGroup) v, row, base, at, best, budget);
+                continue;
+            }
+            if (textOf(v) == null || v.getHeight() == 0) continue;
+            v.getLocationOnScreen(at);
+            final float mid = at[1] - base[1] + v.getHeight() / 2f;
+            if (mid < row.getHeight() * 0.5f) continue;                 // 上半行是名字和时间
+            if (best[0] == null || v.getWidth() > best[0].getWidth()) best[0] = v;
+        }
+    }
+
+    /** 这个视图上的字；不是显示字的视图返回 null（是、但现在没字，返回空串）。 */
+    private static CharSequence textOf(View v) {
+        if (v instanceof android.widget.TextView) {
+            final CharSequence t = ((android.widget.TextView) v).getText();
+            return t == null ? "" : t;
+        }
+        final Object[] m = methods(v);
+        if (m[0] == null) return null;
+        try {
+            final Object t = ((Method) m[0]).invoke(v);
+            return t == null ? "" : (CharSequence) t;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static boolean setText(View v, CharSequence t) {
+        try {
+            if (v instanceof android.widget.TextView) {
+                ((android.widget.TextView) v).setText(t);
+                return true;
+            }
+            final Object[] m = methods(v);
+            if (m[1] == null) {
+                if (!previewSaid) {
+                    previewSaid = true;
+                    Main.i("recall: the preview on the main page is drawn by " + v.getClass().getName() + ", which has no way to set its text; leaving it alone");
+                }
+                return false;
+            }
+            ((Method) m[1]).invoke(v, t);
+            v.invalidate();
+            return true;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    /** 微信自己画字的那种视图：{读字的方法, 写字的方法}。 */
+    private static Object[] methods(View v) {
+        final Class<?> c = v.getClass();
+        Object[] m = textMethods.get(c);
+        if (m != null) return m;
+        m = new Object[2];
+        if (c != View.class && !c.getName().startsWith("android.")) {
+            try {
+                final Method g = c.getMethod("getText");
+                if (CharSequence.class.isAssignableFrom(g.getReturnType())) m[0] = g;
+            } catch (Throwable ignored) {
+            }
+            if (m[0] != null) {
+                try {
+                    m[1] = c.getMethod("setText", CharSequence.class);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        textMethods.put(c, m);
+        return m;
+    }
+
+    /** 页面刚回到前台：有等着的就马上看一眼（主页的预览、聊天里的补演都别等下一轮）。 */
+    static void resumed() {
+        if (pending.isEmpty()) return;
+        for (long ms : new long[]{0, 120, 400}) {
+            MAIN.postDelayed(() -> {
+                try {
+                    scanNow();
+                } catch (Throwable ignored) {
+                }
+            }, ms);
+        }
+    }
+
+    /**
+     * 电脑上发 recall.test：不用真有人撤回，拿当前页面试一遍（不撤回、不删、不发任何东西）。
+     * 1 = 最靠下的那条消息，补演的样子（先提示字，两秒后拼回来）；2 = 同一条，当场看到的样子（碎掉 → 提示字 → 拼回来）；
+     * 3、4 = 同上，但挑屏幕上最高的那条（图片之类）；5 = 在主页：最上面那个聊天的预览换成撤回提示，五秒后变回去。
+     */
+    static void test(float mode) {
+        try {
+            final Activity a = Popups.top;
+            final View decor = a == null || a.getWindow() == null ? null : a.getWindow().peekDecorView();
+            if (decor == null) return;
+            if (mode >= 4.5f) {
+                for (ViewGroup l : Vanish.lists(decor)) {
+                    if (!(l instanceof android.widget.AbsListView)) continue;
+                    for (int i = 0; i < l.getChildCount(); i++) {
+                        final String u = talker(item(l, l.getChildAt(i)));
+                        if (u == null) continue;
+                        previews.put(u, new String[]{"对方撤回了一条消息", String.valueOf(System.currentTimeMillis())});
+                        previewOff = false;
+                        home(l);
+                        l.invalidate();
+                        Main.i("recall: test: the first chat on the main page shows the recall note for 5 s");
+                        MAIN.postDelayed(() -> {
+                            previews();
+                            l.invalidate();
+                        }, 5000);
+                        return;
+                    }
+                }
+                Main.i("recall: test: no chat row on this page");
+                return;
+            }
+            final boolean tall = mode >= 2.5f, livePlay = Math.round(mode) % 2 == 0;
+            final int[] at = new int[2];
+            for (ViewGroup l : Vanish.lists(decor)) {
+                View pick = null;
+                long svr = 0L;
+                int best = Integer.MIN_VALUE;
+                for (int i = 0; i < l.getChildCount(); i++) {
+                    final View c = l.getChildAt(i);
+                    Rows.rowMsgs(c, MS);
+                    long s = 0L;
+                    for (int k = 0; k < MS.size() && s == 0L; k++) if (!notice(Rows.type(MS.get(k)))) s = Rows.svrId(MS.get(k));
+                    MS.clear();
+                    if (s == 0L || !inView(l, c)) continue;
+                    c.getLocationOnScreen(at);
+                    final int score = tall ? c.getHeight() : at[1];
+                    if (score > best) {
+                        best = score;
+                        pick = c;
+                        svr = s;
+                    }
+                }
+                if (pick == null) continue;
+                final Wx w = new Wx(svr, "对方撤回了一条消息", null, 2, "");
+                final boolean ok = livePlay ? play(l, pick, w) : replay(l, pick, w);
+                Main.i("recall: test on a row " + pick.getHeight() + " px tall (" + (livePlay ? "live" : "replay") + "): " + (ok ? "started" : "could not start"));
+                return;
+            }
+            Main.i("recall: test: no message row in view");
+        } catch (Throwable t) {
+            Main.w("recall: test: " + t);
+        }
     }
 
     /**
@@ -541,6 +882,15 @@ final class Recall {
         /** 留住了、但没演完你就走了：记回去，下次看到再演。 */
         void unseen() {
         }
+
+        /** 补演真的开演了（提示字在你眼前待够了时间）：这才算“看到了”。 */
+        void fired() {
+        }
+
+        /** 补演还没开演，这一行就被列表收走了：当没发生过，下次它出现再来（不算一次机会）。 */
+        void notYet() {
+            unseen();
+        }
     }
 
     /** 微信的一条。 */
@@ -548,11 +898,13 @@ final class Recall {
         final long svr;
         final Map<?, ?> map;                            // 撤回通知解析出来的结果（补演时没有：那时已经知道是留住了的）
         final int tries;
+        final String talker;                            // 是哪个聊天里的（没演完又记回去时要带着）
 
-        Wx(long svr, String text, Map<?, ?> map, int tries) {
+        Wx(long svr, String text, Map<?, ?> map, int tries, String talker) {
             this.svr = svr;
             this.map = map;
             this.tries = tries;
+            this.talker = talker;
             this.text = text == null || text.isEmpty() ? "对方撤回了一条消息" : text;
         }
 
@@ -608,7 +960,20 @@ final class Recall {
 
         @Override
         void unseen() {
-            if (tries < 2) missed(svr, text, tries + 1);
+            staged.remove(svr);
+            if (tries < 2) missed(svr, text, talker, tries + 1);
+        }
+
+        @Override
+        void fired() {
+            staged.remove(svr);
+            recent[recentAt++ % recent.length] = svr;
+            if (pending.remove(svr) != null) save();
+        }
+
+        @Override
+        void notYet() {
+            staged.remove(svr);
         }
     }
 
@@ -623,6 +988,16 @@ final class Recall {
         Note note;
         View noteOn;
         boolean decided, kept, noteWanted, dead, returned;
+        // 提示字在的时候，这一行收窄到只剩提示字那么高（见 fold）
+        View foldRow;                                   // 现在被收窄的那一行
+        int foldLp, foldFull;                           // 它原来的高度设定（多半是“按内容”）、原来实际多高
+        ValueAnimator foldAnim;
+        long stickUntil;                                // 放开这一行时列表本来贴着底：这之前每一帧都让它继续贴着底
+        int backWaits;
+        int pinBottom = Integer.MIN_VALUE;              // 收窄的那一行上沿在屏幕外：收完让它的下沿留在原地（下面看得见的不跳）
+        boolean waiting;                                // 补演：提示字挂上了，还没在你眼前待够时间
+        long seenSince;
+        final Runnable poll = this::await;
 
         Session(ViewGroup list, Who who) {
             this.who = who;
@@ -686,8 +1061,8 @@ final class Recall {
             return true;
         }
 
-        /** 补演：不演“碎掉”，这一行直接换成提示字，过 wait 毫秒字吹走、消息拼出来。 */
-        boolean startReplay(View r, long wait) {
+        /** 补演：不演“碎掉”，这一行直接换成提示字；字在你眼前待够了时间（await）才吹走、消息才拼出来。 */
+        boolean startReplay(View r) {
             if (parts(r).isEmpty()) {
                 live.remove(this);
                 return false;
@@ -695,15 +1070,51 @@ final class Recall {
             decided = true;
             kept = true;
             noteWanted = true;
+            waiting = true;
             attach(r);                                  // 藏住消息、原位放上提示字（不淡入：一进来它就在那）
-            Dust.warm(r, wait + 4000);
             final ViewGroup l = list.get();
             if (l != null) l.getViewTreeObserver().addOnPreDrawListener(this);
-            final long gap = (long) (Tune.f("recall.gap", 0.5f) * 1000);
-            MAIN.postDelayed(this::blowNote, wait);
-            MAIN.postDelayed(this::comeBack, wait + gap);
-            MAIN.postDelayed(() -> end("timeout"), wait + gap + 6000);
+            MAIN.postDelayed(poll, 120);
             return true;
+        }
+
+        /** 隔一会儿看一眼：提示字是不是稳稳露在屏幕上；连着露够 recall.replayHold 秒就开演。 */
+        void await() {
+            if (dead || !waiting) return;
+            MAIN.postDelayed(poll, 120);
+            try {
+                sync();
+            } catch (Throwable t) {
+                end("error " + t);
+                return;
+            }
+            if (dead || !waiting) return;
+            final ViewGroup l = list.get();
+            final long now = SystemClock.uptimeMillis();
+            if (row == null || l == null || !l.hasWindowFocus() || !l.isShown() || l.getWindowVisibility() != View.VISIBLE
+                    || foldAnim != null || row.isLayoutRequested() || !inView(l, row)) {
+                seenSince = 0L;
+                return;
+            }
+            if (seenSince == 0L) seenSince = now;
+            if (now - seenSince < (long) (Tune.f("recall.replayHold", 2.0f) * 1000)) return;
+            if (now < nextReplayAt + (long) Math.max(60f, Tune.f("recall.stagger", 300f))) return;    // 不止一条：一条一条错开
+            nextReplayAt = now;
+            fire();
+        }
+
+        void fire() {
+            waiting = false;
+            try {
+                who.fired();
+            } catch (Throwable ignored) {
+            }
+            final long gap = (long) (Tune.f("recall.gap", 0.5f) * 1000);
+            if (row != null) Dust.warm(row, gap + 4000);
+            Main.i("recall: the note has been in front of you long enough: blowing it away, the message comes back (" + pending.size() + " more waiting)");
+            blowNote();
+            MAIN.postDelayed(this::comeBack, gap);
+            MAIN.postDelayed(() -> end("timeout"), gap + 6000);
         }
 
         /** 防撤回模块留没留这条。 */
@@ -744,7 +1155,82 @@ final class Recall {
             for (View v : hidden) v.setTransitionAlpha(1f);
             hidden.clear();
             takeNote();
+            unfold(false);
             row = null;
+        }
+
+        /**
+         * 提示字在的时候把这一行收窄。你指出的（2026-12-04）：“显示 xxx 撤回了一条消息，空格非常大，那个空格就是对方撤回的消息占据的位置”——
+         * 之前只是把消息藏起来、在原地中间放一行字，行还是原来那么高，撤回的是图片时就是一大块空白。
+         * 现在：提示字出来时这一行收到“提示字 + 上下各留一点”那么高，字吹走时再放开，放开了消息才拼回来。
+         * 只动这一行自己的高度设定，收场（不管怎么收场）一定放回原样。本来就不高的（一行字的气泡）不收。
+         */
+        void fold(int to, boolean animate) {
+            final View r = row;
+            if (r == null || r.getLayoutParams() == null) return;
+            unfold(false);
+            foldRow = r;
+            foldLp = r.getLayoutParams().height;
+            foldFull = r.getHeight();
+            final ViewGroup l = list.get();
+            pinBottom = !animate && l != null && r.getParent() == l && r.getTop() < l.getPaddingTop() ? r.getBottom() : Integer.MIN_VALUE;
+            resize(r, foldFull, to, animate, false);
+            if (!animate) skipFrame = true;             // 一露面就是收好的样子：这一帧不画，等排好版再画，不然会先闪一下大空白
+        }
+
+        /** 放开。animate = 慢慢放开（字吹走的同时）；否则当场放回原样。 */
+        void unfold(boolean animate) {
+            final View r = foldRow;
+            if (r == null) return;
+            final ViewGroup l = list.get();
+            if (l != null && r.getParent() == l && !l.canScrollVertically(1)) stickUntil = SystemClock.uptimeMillis() + 700;
+            if (!animate || !r.isAttachedToWindow() || r.getLayoutParams() == null) {
+                if (foldAnim != null) {
+                    final ValueAnimator a = foldAnim;
+                    foldAnim = null;
+                    a.cancel();
+                }
+                final ViewGroup.LayoutParams lp = r.getLayoutParams();
+                if (lp != null) {
+                    lp.height = foldLp;
+                    r.setLayoutParams(lp);
+                }
+                foldRow = null;
+                return;
+            }
+            resize(r, r.getHeight(), foldFull, true, true);
+        }
+
+        void resize(final View r, int from, final int to, boolean animate, final boolean restore) {
+            if (foldAnim != null) {
+                final ValueAnimator a = foldAnim;
+                foldAnim = null;
+                a.cancel();
+            }
+            if (!animate || from == to) {
+                final ViewGroup.LayoutParams lp = r.getLayoutParams();
+                lp.height = restore ? foldLp : to;
+                r.setLayoutParams(lp);
+                if (restore) foldRow = null;
+                return;
+            }
+            final ValueAnimator an = ValueAnimator.ofInt(from, to);
+            an.setDuration((long) Math.max(1f, Tune.f("recall.foldMs", 240f)));
+            an.setInterpolator(new android.view.animation.DecelerateInterpolator(1.5f));
+            an.addUpdateListener(x -> {
+                if (foldAnim != an) return;
+                final ViewGroup.LayoutParams lp = r.getLayoutParams();
+                if (lp == null) return;
+                final boolean last = x.getAnimatedFraction() >= 1f;
+                lp.height = last && restore ? foldLp : (Integer) x.getAnimatedValue();
+                r.setLayoutParams(lp);
+                if (last) {
+                    foldAnim = null;
+                    if (restore) foldRow = null;
+                }
+            });
+            foldAnim = an;
+            an.start();
         }
 
         void putNote(boolean fade) {
@@ -757,14 +1243,27 @@ final class Recall {
                 top = Math.min(top, v.getTop());
                 bottom = Math.max(bottom, v.getBottom());
             }
+            // 这一行上面带着时间条的：字放在时间条下面（2026-12-04 录屏里看到收窄之后字和时间条叠在了一起）
+            if (row instanceof ViewGroup) {
+                final ViewGroup g = (ViewGroup) row;
+                final int mid = (top + bottom) / 2;
+                for (int i = 0; i < g.getChildCount(); i++) {
+                    final View k = g.getChildAt(i);
+                    if (k.getVisibility() == View.VISIBLE && k.getHeight() > 0 && !ps.contains(k) && k.getBottom() <= mid) top = Math.max(top, k.getBottom());
+                }
+            }
             final float dp = row.getResources().getDisplayMetrics().density;
             final Note n = new Note(row, text, row.getWidth() - 48 * dp);
             final int w = n.width(), h = n.height();
-            final int l = Math.round((row.getWidth() - w) / 2f), t = Math.round((top + bottom) / 2f - h / 2f);
+            // 这一行比“提示字 + 上下留白”高出一截的：收窄，字贴着上沿放；差不多高的不收，字还放在正中
+            final int pad = Math.round(Tune.f("recall.foldPad", 10f) * dp), small = top + h + 2 * pad;
+            final boolean fold = Tune.f("recall.fold", 1f) > 0.5f && row.getLayoutParams() != null && row.getHeight() - small >= 24 * dp;
+            final int l = Math.round((row.getWidth() - w) / 2f), t = fold ? top + pad : Math.round((top + bottom) / 2f - h / 2f);
             n.setBounds(l, t, l + w, t + h);
             note = n;
             noteOn = row;
             row.getOverlay().add(n);
+            if (fold) fold(small, fade);
             if (fade) {
                 n.setAlpha(0);
                 final ValueAnimator an = ValueAnimator.ofInt(0, 255);
@@ -797,6 +1296,7 @@ final class Recall {
                 Dust.play(noteOn, note.bitmap(), at[0] + b.left, at[1] + b.top, Dust.OUT, noteOn, null);
             }
             takeNote();
+            unfold(true);                               // 字吹走的同时这一行放开，给拼回来的消息腾出位置
         }
 
         /** 头像、名字、消息一起拼回来：拼成它现在在 WeKit 手里的样子（变淡的气泡 + 角标）。 */
@@ -806,6 +1306,11 @@ final class Recall {
             if (dead) return;
             if (row == null || !row.isAttachedToWindow()) {
                 end("row not on screen");
+                return;
+            }
+            if ((foldRow != null || row.isLayoutRequested()) && backWaits++ < 12) {
+                unfold(false);                          // 还没放开 / 还没排好版：先放回原样，等排好了再拍、再拼（不然拍到的是压扁的）
+                MAIN.postDelayed(this::comeBack, 34);
                 return;
             }
             final View r = row;
@@ -827,6 +1332,25 @@ final class Recall {
                 end("list gone");
                 return;
             }
+            if (pinBottom != Integer.MIN_VALUE && foldRow != null && !foldRow.isLayoutRequested()) {
+                final int d = foldRow.getParent() == l ? foldRow.getBottom() - pinBottom : 0;
+                pinBottom = Integer.MIN_VALUE;
+                if (d != 0) {
+                    try {
+                        l.scrollBy(0, d);               // 从上面滑进来的那一行收窄了：把列表挪回去，下面你正看着的不跳
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            if (stickUntil != 0L) {
+                if (SystemClock.uptimeMillis() > stickUntil) stickUntil = 0L;
+                else if (l.canScrollVertically(1)) {
+                    try {
+                        l.scrollBy(0, l.getHeight());   // 这一行放开时把下面顶出去了：列表本来贴着底，就还贴着底
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
             final View r = row != null && row.getParent() == l && who.is(row) ? row : find(l);
             if (r != row) {
                 release();
@@ -838,6 +1362,8 @@ final class Recall {
                     attach(r);
                 } else if (decided && !kept) {
                     end("row replaced");
+                } else if (waiting) {
+                    end("left before you saw it");
                 }
                 return;
             }
@@ -853,7 +1379,7 @@ final class Recall {
                     end("error " + t);
                 }
             }
-            return true;
+            return !skip();
         }
 
         void end(String why) {
@@ -868,6 +1394,14 @@ final class Recall {
                 }
             }
             live.remove(this);
+            MAIN.removeCallbacks(poll);
+            if (waiting) {
+                try {
+                    who.notYet();                       // 提示字还没给你看够就被收走了：不算，下次出现再来
+                } catch (Throwable ignored) {
+                }
+                return;
+            }
             Main.i("recall: done (" + why + ")");
             if (kept && !returned) {
                 try {

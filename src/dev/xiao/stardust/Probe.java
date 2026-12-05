@@ -43,6 +43,10 @@ final class Probe {
                         if ("check.rows".equals(k)) new Handler(Looper.getMainLooper()).post(Vanish::report);
                         else if ("dust.test".equals(k)) new Handler(Looper.getMainLooper()).post(Vanish::demo);
                         else if ("send.test".equals(k)) new Handler(Looper.getMainLooper()).post(Send::demo);
+                        else if ("recall.test".equals(k)) {
+                            final float v = i.getFloatExtra("v", 1f);
+                            new Handler(Looper.getMainLooper()).post(() -> Recall.test(v));
+                        }
                         else Tune.set(k, i.getFloatExtra("v", Float.NaN));
                         return;
                     }

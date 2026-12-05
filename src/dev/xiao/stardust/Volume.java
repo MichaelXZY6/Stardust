@@ -35,6 +35,10 @@ import java.util.ArrayList;
  * 引擎原来怎么喂参数还怎么喂，这里在它喂完之后补上新参数、改掉几个旧的。引擎的着色器文本将来变了、对不上记号，
  * 或者新的编不过，就不换——还是引擎原来的样子，只是没有这一层，日志里打一行。
  * 每个数都能用 Tune 当场调（vol.*）；vol.on 设成 0 整层关掉。
+ *
+ * 2026-12-05 再弱一档：作者看了一段别人做的液态玻璃微信的视频，说“总觉得高光有点奇怪，和视频中那样弱一点”。
+ * 原来每块玻璃上有两圈光叠在一起——引擎每块各画一笔的边缘光（SHEEN，不跟着融合后的轮廓走）和这里按融合后的轮廓画的细亮边。
+ * 现在输入栏不画前一笔（ChatBar.paint，bar.sheen 给个大于 0 的数能要回来），只留这里这一圈，并把它和斜面明暗各减四成上下。
  */
 final class Volume {
     private Volume() {}
@@ -43,7 +47,49 @@ final class Volume {
             + "uniform float4 bevel;\n"          // 斜面宽（像素）、亮面强度、暗面强度、鼓面强度
             + "uniform float4 depth;\n"          // 色散比例、环境亮边、外侧暗线的深浅、暗线宽（像素）
             + "uniform float4 contact;\n"        // 贴地影：偏移 x、y，软硬，深浅
-            + "uniform float2 keyLight;\n";      // 朝着光源的方向（单位向量，y 向下为正）
+            + "uniform float2 keyLight;\n"       // 朝着光源的方向（单位向量，y 向下为正）
+            + "uniform float cornerK;\n";        // 连续曲率圆角开几成（1 = 照 GlassShape 的轮廓，0 = 普通圆弧）
+
+    /**
+     * 连续曲率的圆角（作者 2026-12-05：放大成页面的那一块“圆形边框要注意，需要按照我的做”，指的是引擎里的 GlassShape——
+     * Kyant 形状库那条从直边慢慢弯进弧的轮廓，三段三次贝塞尔）。着色器里的距离是普通圆弧的圆角矩形，两条轮廓只在拐进弧的那一小段不一样：
+     * 连续曲率的那条提前（最多提前 圆角 × 2/3）离开直边、稍微往里收，最多收进去圆角的 1.63%，到 45° 那一点两条重合。
+     * 这里把“往里收了多少”写成一条曲线加到距离上。曲线是拿 GlassShape.cornerBezierPoints 逐点比出来再拟合的：
+     *   u = 沿着边走到哪了（直边上是 −离弧起点的长度 / 圆角，弧上是转过的角度，0 … π/4），t = 这条边让得出多少地方（0 … 1，同 GlassShape）
+     *   收进去的量 / 圆角 = 峰值(t) × (w / wp)^a × ((1 − w) / (1 − wp))^b，w = (u + 2t/3) / (π/4 + 2t/3)
+     * 和 GlassShape 的轮廓比，t 从 0 到 1、两条边各取各的，最大差圆角的 0.11%（28dp 的角上 0.1 像素）。
+     * 正圆（t = 0）一点不改；胶囊只在长边那一侧改（GlassShape 的胶囊也是这样）。
+     */
+    private static final String CORNER_AT = "float circleMap(float x) {";
+    private static final String CORNER_FN = "float cornerHalf(float u, float t) {\n"
+            + "    float k = 0.6666667 * t;\n"
+            + "    float w = (u + k) / (0.7853982 + k);\n"
+            + "    if (t <= 0.001 || w <= 0.0 || w >= 1.0) {\n"
+            + "        return 0.0;\n"
+            + "    }\n"
+            + "    float a = 1.3828 + 4.8410 * t;\n"
+            + "    float b = 4.6527;\n"
+            + "    float wp = a / (a + b);\n"
+            + "    float peak = t * (0.02207 + t * (-0.00802 + 0.00177 * t));\n"
+            + "    return peak * pow(w / wp, a) * pow((1.0 - w) / (1.0 - wp), b);\n"
+            + "}\n\n"
+            + "float cornerEase(float2 coord, float2 halfSize, float radius) {\n"
+            + "    if (radius < 1.0 || cornerK <= 0.0) {\n"
+            + "        return 0.0;\n"
+            + "    }\n"
+            + "    float2 e = (abs(coord) - (halfSize - float2(radius))) / radius;\n"
+            + "    float2 t = min(max((halfSize - float2(radius)) / radius, 0.0), 1.0);\n"
+            + "    if (e.y >= e.x) {\n"
+            + "        float u = e.x <= 0.0 ? e.x : atan(e.x / max(e.y, 0.0001));\n"
+            + "        return cornerK * radius * cornerHalf(u, t.x);\n"
+            + "    }\n"
+            + "    float v = e.y <= 0.0 ? e.y : atan(e.y / max(e.x, 0.0001));\n"
+            + "    return cornerK * radius * cornerHalf(v, t.y);\n"
+            + "}\n\n"
+            + CORNER_AT;
+    private static final String SD_AT = "return sdRoundedRect(warpPoint(p - s.xy, m), s.zw, c.x) * c.y;";
+    private static final String SD_NEW = "float2 sq = warpPoint(p - s.xy, m);\n"
+            + "    return (sdRoundedRect(sq, s.zw, c.x) + cornerEase(sq, s.zw, c.x)) * c.y;";
 
     private static final String SHADOW_AT = "shadow = shadowShift.w * (1.0 - smoothstep(-shadowShift.z, shadowShift.z, ss));";
     private static final String SHADOW_ADD = SHADOW_AT + "\n"
@@ -86,7 +132,7 @@ final class Volume {
     static String patch(String agsl) {
         String s = agsl;
         final String[][] steps = {{"uniform float4 touchPoint;\n", EXTRA_UNIFORMS}, {SHADOW_AT, SHADOW_ADD}, {SAMPLE_AT, SAMPLE_ADD},
-                {LIGHT_AT, LIGHT_ADD}, {RIM_AT, RIM_NEW}};
+                {LIGHT_AT, LIGHT_ADD}, {RIM_AT, RIM_NEW}, {CORNER_AT, CORNER_FN}, {SD_AT, SD_NEW}};
         for (String[] st : steps) {
             int at = s.indexOf(st[0]);
             if (at < 0 || s.indexOf(st[0], at + 1) >= 0) {
@@ -143,6 +189,7 @@ final class Volume {
         final double a = Math.toRadians(Tune.f("vol.angle", 55f) + Tilt.degrees());
         final float lx = (float) Math.cos(a), ly = (float) Math.sin(a);
         s.setFloatUniform("keyLight", -lx, -ly);            // 光从左上来
+        s.setFloatUniform("cornerK", Tune.f("bar.smooth", 1f));
         if (!on) {
             s.setFloatUniform("bevel", 1f, 0f, 0f, 0f);
             s.setFloatUniform("depth", 0f, 0f, 0f, 0f);
@@ -150,9 +197,9 @@ final class Volume {
             return;
         }
         s.setFloatUniform("lightDir", lx, ly);
-        s.setFloatUniform("bevel", Ui.dpf(Tune.f("vol.bevel", 5f)), Tune.f("vol.light", dark ? 0.09f : 0.20f),
-                Tune.f("vol.shade", dark ? 0.20f : 0.08f), Tune.f("vol.dome", dark ? 0.025f : 0.04f));
-        s.setFloatUniform("depth", Tune.f("vol.prism", 0.08f), Tune.f("vol.ambient", 0.45f), Tune.f("vol.contour", dark ? 0.38f : 0.14f),
+        s.setFloatUniform("bevel", Ui.dpf(Tune.f("vol.bevel", 5f)), Tune.f("vol.light", dark ? 0.05f : 0.12f),
+                Tune.f("vol.shade", dark ? 0.12f : 0.06f), Tune.f("vol.dome", dark ? 0.025f : 0.04f));
+        s.setFloatUniform("depth", Tune.f("vol.prism", 0.08f), Tune.f("vol.ambient", 0.35f), Tune.f("vol.contour", dark ? 0.26f : 0.10f),
                 Ui.dpf(Tune.f("vol.contourW", 1f)));
         s.setFloatUniform("contact", 0f, Ui.dpf(Tune.f("vol.contactDy", 2f)), GlassBlobMath.shadowSpread(Ui.dpf(Tune.f("vol.contactBlur", 5f))),
                 Tune.f("vol.contact", dark ? 0.30f : 0.14f));
@@ -160,7 +207,7 @@ final class Volume {
         s.setFloatUniform("refractionAmount", -Ui.dpf(Tune.f("vol.lensA", 32f)));
         s.setFloatUniform("rimWidth", GlassBlobMath.rimWidth(Ui.dpf(Tune.f("vol.rim", 0.6f))));
         s.setFloatUniform("rimSoft", GlassBlobMath.blurSigma(Ui.dpf(0.3f)));
-        s.setFloatUniform("rimAlpha", Tune.f("vol.rimAlpha", dark ? 0.40f : 0.55f));
+        s.setFloatUniform("rimAlpha", Tune.f("vol.rimAlpha", dark ? 0.24f : 0.38f));
         final float big = Ui.dpf(GlassBlobMath.SHADOW_DP);
         s.setFloatUniform("shadowShift", 0f, Ui.dpf(Tune.f("vol.shadowDy", 6f)), GlassBlobMath.shadowSpread(big),
                 Tune.f("vol.shadow", dark ? 0.30f : 0.14f));

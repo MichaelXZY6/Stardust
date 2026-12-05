@@ -31,7 +31,7 @@ import java.util.LinkedHashSet;
  * 守着聊天列表的这个检查还顺带干两件事：列表一换行就让防撤回把“被撤回过”的记号补上（AntiRecall.style），
  * 再看看有没有等着补演的撤回刚露面（Recall.glance）——都赶在这一行画出来之前，所以看不到“先闪一下原样”。
  *
- * 开关：send（0 关）；拼出来的手感和撤回后拼回来共用一套：in.speed 快慢、in.spread 粒子从多大一圈飞进来；send.in = 1 时别人发来的也演；
+ * 开关：send（0 关）；拼出来的手感和撤回后拼回来共用一套：in.speed 快慢、in.spread 粒子从多大一圈飞进来；别人发来的也演（send.in = 0 只演自己发的）；
  *       send.back 从别的页面（相册、名片、转账……）回到聊天后等多久再放，秒；
  *       send.live 粒子在飞的时候隔多少毫秒重拍一次、把图换成最新的（0 = 不换，只用开头那一张）；
  *       send.deep = 1 时改用“照真画面拍”（Dust.deep），应用自己画的字也拍得到，默认用普通重画；
@@ -65,6 +65,7 @@ final class Send {
     static void resumed() {
         resumedAt = SystemClock.uptimeMillis();
         poke();
+        Recall.resumed();
     }
 
     /** 防撤回刚留住一条：在屏幕上的话马上把记号补上，不等下一次换行。 */
@@ -193,7 +194,7 @@ final class Send {
                 oops = true;
                 stop();
             }
-            return true;
+            return !Recall.skip();                     // 补演刚把一行当场收窄了：这一帧不画，等排好版再画
         }
 
         void tick() {
@@ -288,7 +289,7 @@ final class Send {
                 final String id = IDS.get(i);
                 if (!seen.add(id)) continue;
                 final long age = clock - ATS[i];
-                final boolean wanted = MINE[i] || Tune.f("send.in", 0f) > 0.5f;
+                final boolean wanted = MINE[i] || Tune.f("send.in", 1f) > 0.5f;      // 定下的做法（2026-12-04 夜）：对面发来的也要有粒子拼出来
                 final boolean ok = wanted && ATS[i] > 0L && Math.abs(age) <= fresh && play == null && plays.size() < 6 && row.getHeight() > 0;
                 if (note.length() < 400) note.append("; type ").append(TYPES[i]).append(MINE[i] ? ", yours, " : ", theirs, ").append(ATS[i] <= 0L ? "no time" : (age / 100 / 10f) + " s old").append(ok ? " -> play" : " -> no");
                 if (ok) play = id;

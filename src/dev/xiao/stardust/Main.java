@@ -30,6 +30,7 @@ public final class Main implements IXposedHookLoadPackage {
                     app = (Application) p.thisObject;
                     i("loaded in " + process);
                     Probe.install(app);
+                    speed();
                 }
             });
             // 微信自己的类等它的 Application.onCreate 跑完再找：那时候类加载器才是最终的那一个
@@ -54,6 +55,16 @@ public final class Main implements IXposedHookLoadPackage {
     }
 
     // 日志
+    /**
+     * 动画的快慢。引擎里所有弹簧、融合玻璃的帧间隔都乘它（GlassBlobMath.timeScale），输入栏自己那几根弹簧也乘。
+     * 默认 0.6 倍（看着更从容）；当场可调：speed（1 = 原速）。
+     */
+    static float speed() {
+        final float v = Math.max(0.05f, Math.min(4f, Tune.f("speed", 0.6f)));
+        if (GlassBlobMath.timeScale != v) GlassBlobMath.timeScale = v;
+        return v;
+    }
+
     static void i(String m) {
         Log.i(TAG, m);
     }
