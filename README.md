@@ -56,9 +56,9 @@ WeChat's obfuscated class names change between versions. Most of the module find
 What has and has not been confirmed on a device:
 
 - In daily use on the setup above: glass input bar, pop-ups, tab bar; dissolve when deleting a single message; the recall animation (with the message kept by WeKit at the time).
-- Send animation: confirmed on the device for text, stickers and voice messages. Messages that are sent from another screen before returning to the chat (photos, contact cards, location, transfers, red packets) needed four fixes; the last one is **not yet confirmed**.
-- **The built-in anti-recall has only just been ported**: it compiles, installs and starts cleanly, but an actual recall by another person has **not yet been confirmed on a device**, and neither has running side by side with WeKit.
-- Implemented but **not yet confirmed on a device**: multi-select delete, deleting a chat from the main list (after its latest fix) and the rarer delete actions, the "note first, animation two seconds later" replay of recalls you missed.
+- Send animation: seen on the device for text, emoji, voice messages, photos (picked from the album), contact cards, location and forwarded files; photos and contact cards were also checked frame by frame in a screen recording. Transfers and red packets were not tried (they take the same path).
+- **The built-in anti-recall** ran on the author's phone for one evening: a dozen recalls by other people were all kept, and the "note first, reassemble two seconds later" replay ran in order when the chat was opened (according to the log). How the badge and the dimming look was not reviewed message by message; whether the marks survive a WeChat restart, and group chats, were not checked specifically. WeKit's anti-recall was switched on that evening too, and every recall happened to be taken by this module first. The author's own phone has since gone back to WeKit's anti-recall (`antirecall` = 0), so this part is not in daily use there.
+- Implemented but **not yet confirmed on a device**: multi-select delete, deleting a chat from the main list (after its latest fix) and the rarer delete actions.
 - This standalone repository builds, but this exact APK has not been installed on a device yet (the author's phone runs a private build with the same sources plus unrelated extras).
 
 ## Build
@@ -99,6 +99,8 @@ adb shell am broadcast -a dev.xiao.stardust.SET -p com.tencent.mm --es k <key> -
 | `send` | 1 | Send animation on/off |
 | `send.in` | 0 | 1 = also assemble incoming messages |
 | `send.back` | 0.5 | Seconds to wait after returning from another screen before assembling (lets the page transition finish) |
+| `send.live` | 80 | While the particles fly, re-capture the row every this many ms and swap in the latest picture (0 = use the first capture only) |
+| `send.dump` | 0 | Developer aid: 1 = save every captured row as a PNG in WeChat's cache directory (the pictures show your messages; delete them afterwards) |
 | `in.speed` | 1.3 | Speed of "assemble from particles", shared by sending and by the return after a recall (higher = faster) |
 | `in.spread` | 3.2 | How far out the particles come in from (1 = same distance as a dissolve) |
 | `antirecall` | 1 | Built-in anti-recall on/off (0 = recalls are not intercepted) |
@@ -131,7 +133,7 @@ Logs: `adb logcat -s Stardust`.
 - **When to dissolve.** `Vanish` does not hook any delete function. It notices that you tapped something labelled like a destructive action, snapshots the lists on screen, and when a row is really gone it plays the dust at that row's old place and holds the gap open until the particles have left.
 - **Anti-recall.** `AntiRecall` (ported from WeKit) runs after WeChat has parsed a "message recalled" notice and blanks the type in the parsed result, so WeChat does not treat it as a recall and the original message stays untouched. This is the only place where the module changes WeChat's data. The ids of kept messages are recorded in a text file in WeChat's private directory so that they can be marked.
 - **Recall animation.** `Recall` listens to the same parser, finds the row, checks whether the message was kept (by this module or another one), and plays either the dissolve alone or dissolve → note → reassemble.
-- **Send.** `Send` watches the chat list before each frame. A row that shows up for the first time, is your own and was created seconds ago is hidden before it is ever drawn, captured, assembled from particles and then revealed.
+- **Send.** `Send` watches the chat list before each frame. A row that shows up for the first time, is your own and was created seconds ago is hidden before it is ever drawn, captured, assembled from particles and then revealed. A new row is usually not complete yet when it appears (text not drawn, image still loading, no duration on a voice message), so while the particles fly the row is re-captured every few frames and the particle texture is replaced with the latest picture; the "sending" spinner is left out of the capture.
 
 Source map:
 
@@ -149,6 +151,8 @@ Code comments are in Chinese. Some comments in `engine/` mention design notes an
 - Glass behind pop-ups uses a snapshot of the page taken when the pop-up opens, not a live backdrop.
 - Dialogs that WeChat draws entirely by itself get a glass panel but their buttons cannot be reshaped.
 - Rows whose content is drawn outside the normal view pipeline may come out incomplete in a software snapshot (`send.deep` exists for that case).
+- The particles are drawn on a `TextureView` above the window, and every frame needs WeChat's own main thread to reach the screen. Right after sending a photo or a file WeChat is busy, so the particles drop frames (visible, but not as smooth as for a text message).
+- After a page has been covered by another page its particle canvas is no longer reliable; the module rebuilds it the next time it is needed, which takes a frame or two.
 - The anti-recall and the recall animation need WeChat's notice parser. Its name is read from WeKit's cache if WeKit is installed, otherwise the name checked on 8.0.78 is used. On another WeChat version without WeKit, both may silently do nothing (messages are recalled as usual).
 - Only the basic behaviour of WeKit's anti-recall was ported: your own recalls are not kept, and a kept message is marked inside the chat only, not in the chat-list preview.
 
