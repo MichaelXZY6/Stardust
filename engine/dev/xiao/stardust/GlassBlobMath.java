@@ -44,15 +44,22 @@ package dev.xiao.stardust;
  *   Links                                两两之间连没连上；变了就给两块的鼓起弹簧各一个冲量
  *   hit                                  手指落在哪一块上
  *   edgeVisible / edgeFadeStep           每块各画的 SHEEN、浅色细边在融着时该淡到几成（GlassBlob.drawSheens）
- *   AGSL / UNIFORMS                      着色器全文、Java 要设的 uniform 名字（测试拿它们互相核对）
+ *   AGSL / AGSL8 / *_U                   两支着色器全文（四块、八块）、Java 要设的 uniform 名字（测试拿它们互相核对）
+ *   panelGrow / panelStretchCap / …     大块（面板）按住拖的手感封顶（原工程 自己定的，见“大块”那一节）
  *
  * 长度全是像素（调用方自己乘密度）；只在主线程用。
  */
 final class GlassBlobMath {
     private GlassBlobMath() {}
 
-    /** 一个 GlassBlob 里最多几块。着色器里是展开写死的四块。 */
-    static final int MAX = 4;
+    /**
+     * 一个 GlassBlob 里最多几块：8（第五步甲，2026-12-04）。着色器有两支，都是展开写死的：
+     * AGSL 四块（已经在作者手机上编过，原文一字不动），AGSL8 八块（新写的，逐行照四块那支展开，没在真机上编过）。
+     * 只加过 ≤ 4 块的 GlassBlob 照旧用四块那支；加了第 5 块的那一个才换八块那支。
+     */
+    static final int MAX = 8;
+    /** 四块那支着色器装几块。 */
+    static final int MAX4 = 4;
 
     /** 空位停到这里（LiquidGlass 的 GlassShapePacker 是 −1e6；这里取 −1e5，离得够远、单精度也算得准），尺寸给 1 像素。 */
     static final float PARKED = -100000f;
@@ -227,6 +234,67 @@ final class GlassBlobMath {
         out[at + 3] = uy * uy * ia + ux * ux * ib;
     }
 
+    // ================================================================= 大块（面板）按住拖的手感
+
+    /*
+     * 为什么要另算：Kyant 原版按钮的数都是按绝对 dp 定的（按实了长高 4dp、拉伸 = 4dp / 高 × 位移 / 长边），
+     * 用在 200×220dp 的面板上：按实了只大 1.8%（4 / 220），手指拖 100dp 只拉长约 0.8%，几乎看不出“整块 duang”；
+     * 反过来被粘着挪的量 = 短边 × tanh(0.05 × 位移 / 短边)，短边 200dp 时上限 200dp，拖得远能把面板挪出去 20dp 以上。
+     * 所以短边超过 PANEL_FROM_DP 的块（面板）：鼓起按短边的 4% 算、封顶 10dp；拉伸的长度尺改成 min(长边, 100dp)、
+     * 每个方向多拉的量封顶 6%；被粘着挪的量封顶 16dp。短边 ≤ 100dp 的块（所有按钮、胶囊、键组）一个数都不变，和 Kyant 原版逐个相等。
+     * 下面五个数都是 **原工程 自己定的**（Kyant 原版没有面板），待作者在真机上定。
+     */
+
+    /** 短边超过这么多 dp 才按“大块”算。原工程 自己定的。 */
+    static final float PANEL_FROM_DP = 100f;
+    /** 大块按实了长高：短边 × 4%（≥ 原版的 4dp），原工程 自己定的。 */
+    static final float PANEL_GROW_TIMES = 0.04f;
+    /** 大块按实了最多长高 10dp。原工程 自己定的。 */
+    static final float PANEL_GROW_MAX_DP = 10f;
+    /** 大块朝手指方向多拉的量，每个方向最多 6%。原工程 自己定的。 */
+    static final float PANEL_STRETCH_MAX = 0.06f;
+    /** 大块被手指粘着挪：最多 16dp（tanh 曲线的上限）。原工程 自己定的。 */
+    static final float PANEL_SHIFT_MAX_DP = 16f;
+
+    /** 这一块按“大块”算吗（宽高是像素，dpPx = 1dp 是几个像素）。 */
+    static boolean panel(float w, float h, float dpPx) {
+        return Math.min(w, h) > PANEL_FROM_DP * dpPx;
+    }
+
+    /** 按实了长高多少像素：小块 = 原版 4dp（growPx）；大块 = 短边 × 4%，夹在 [4dp, 10dp]。 */
+    static float panelGrow(float w, float h, float growPx) {
+        if (growPx <= 0f) return growPx;
+        final float dpPx = growPx / GROW_DP;
+        if (!panel(w, h, dpPx)) return growPx;
+        return Math.max(growPx, Math.min(Math.min(w, h) * PANEL_GROW_TIMES, PANEL_GROW_MAX_DP * dpPx));
+    }
+
+    /** 大块被粘着挪：cap × tanh(0.05 × 位移 / cap)，cap = min(短边, 16dp)（和 GlassControlMath.buttonShift 同一条曲线，只是上限小）。 */
+    static float panelShift(float offset, float w, float h, float dpPx) {
+        return GlassControlMath.buttonShift(offset, Math.min(Math.min(w, h), PANEL_SHIFT_MAX_DP * dpPx));
+    }
+
+    /**
+     * 大块朝手指方向拉长（横向）：照 GlassControlMath.buttonScaleX 的式子，只是长度尺 = min(长边, 100dp)，多出来的量封顶 6%。
+     * 200×220dp 的面板（长高按短边算 = 200 × 4% = 8dp）：横拖 100dp 多拉约 3.3%、竖拖 100dp 约 3.6%，横拖约 180dp 碰到 6% 封顶。
+     */
+    static float panelScaleX(float scale, float offsetX, float offsetY, float w, float h, float grow, float dpPx) {
+        if (w <= 0f || h <= 0f) return scale;
+        final float ruler = Math.min(Math.max(w, h), PANEL_FROM_DP * dpPx);
+        final float angle = (float) Math.atan2(offsetY, offsetX);
+        final float extra = grow / h * Math.abs((float) Math.cos(angle) * offsetX / ruler) * Math.min(w / h, 1f);
+        return scale + Math.min(extra, PANEL_STRETCH_MAX);
+    }
+
+    /** 同上，纵向（照 buttonScaleY）。 */
+    static float panelScaleY(float scale, float offsetX, float offsetY, float w, float h, float grow, float dpPx) {
+        if (w <= 0f || h <= 0f) return scale;
+        final float ruler = Math.min(Math.max(w, h), PANEL_FROM_DP * dpPx);
+        final float angle = (float) Math.atan2(offsetY, offsetX);
+        final float extra = grow / h * Math.abs((float) Math.sin(angle) * offsetY / ruler) * Math.min(h / w, 1f);
+        return scale + Math.min(extra, PANEL_STRETCH_MAX);
+    }
+
     // ================================================================= 弹簧
 
     /**
@@ -297,8 +365,14 @@ final class GlassBlobMath {
 
     /** 帧间隔：第一帧按 1/90 秒、之后按实际间隔、最多 1/24 秒（和 Spring.doFrame 一样）。last = 0 表示第一帧。 */
     static float frameDt(long lastNanos, long nowNanos) {
-        return lastNanos == 0L ? 1f / 90f : Math.min((nowNanos - lastNanos) / 1e9f, 1f / 24f);
+        return (lastNanos == 0L ? 1f / 90f : Math.min((nowNanos - lastNanos) / 1e9f, 1f / 24f)) * timeScale;
     }
+
+    /**
+     * 动画的快慢：所有弹簧（Spring）和融合玻璃 / duang / 状态胶囊的帧间隔都乘它。1 = 正常，0.25 = 四分之一速（慢动作），2 = 两倍速。
+     * 只有样板页顶上那排的“速度”键改它（GlassDemo），样板页一关就改回 1；日常界面永远是 1。
+     */
+    static float timeScale = 1f;
 
     // ================================================================= 一块形状
 
@@ -315,12 +389,22 @@ final class GlassBlobMath {
         /** 拉伸：沿运动方向的倍数、垂直方向的倍数（step 里由速度直接算出来，不是弹簧）。 */
         float along = 1f, across = 1f;
         float dirX = 1f, dirY = 0f;
-        /** true = 能拖着走（水珠）；false = 按钮式（只被粘着挪一点、朝拖的方向拉长）。 */
+        /** true = 能拖着走（水珠）；false = 按钮式（只被粘着挪一点、朝拖的方向拉长）。rigid 时不起作用（见 drags()）。 */
         boolean draggable;
+        /**
+         * true = 这一块不 duang（输入框）：按下不鼓、不跟手、不拉长、拖不动，融上 / 断开时不挨冲量；照样在平滑并集里参加融合。
+         * 用 rigid(boolean) 设（设成 true 时把正在动的手感弹簧都停掉）。
+         */
+        boolean rigid;
         /** false = 正在收起；收到位、弹簧都停了就 parked（不进着色器、点不中）。 */
         boolean present = true, parked;
         /** 按下点（按钮式用来算跟手高光的位置）。 */
         float startX, startY;
+        /**
+         * “摆的位置和大小”：最近一次 place / snap 给的中心和宽高。收起（hideInto）、从点长出来（showFrom）不改它，
+         * 所以收起的半路读数照真实的缩小比例往 0 走，不会第一帧就跳成 0。shiftX / scaleX / mapX 都相对它算。
+         */
+        float placedX, placedY, placedW, placedH;
 
         // ---- look() 算出来的“这一帧的样子”（像素）----
         float cx, cy, hw, hh, radius;
@@ -334,15 +418,32 @@ final class GlassBlobMath {
             this.w = new Spring(w, SHAPE_X_K, SHAPE_X_Z, PX_EPS);
             this.h = new Spring(h, SHAPE_Y_K, SHAPE_Y_Z, PX_EPS);
             this.r = new Spring(r, SHAPE_X_K, SHAPE_X_Z, PX_EPS);
+            placed(cx, cy, w, h);
         }
 
-        /** 弹到新的位置、大小、圆角（带过冲；位置弹簧换回形状用的 250 / 0.6、250 / 0.7）。 */
+        private void placed(float cx, float cy, float width, float height) {
+            placedX = cx;
+            placedY = cy;
+            placedW = width;
+            placedH = height;
+        }
+
+        /**
+         * 弹到新的位置、大小、圆角（带过冲；位置弹簧换回形状用的 250 / 0.6、250 / 0.7）。
+         * rigid 的块不带过冲：刚度照旧，阻尼比用 1（临界阻尼），输入框长高、改宽时不晃（作者：“输入框不可以 duang duang 的”）。
+         */
         void place(float cx, float cy, float width, float height, float radius) {
-            x.config(SHAPE_X_K, SHAPE_X_Z);
-            y.config(SHAPE_Y_K, SHAPE_Y_Z);
-            w.config(SHAPE_X_K, SHAPE_X_Z);
-            h.config(SHAPE_Y_K, SHAPE_Y_Z);
-            r.config(SHAPE_X_K, SHAPE_X_Z);
+            placed(cx, cy, width, height);
+            move(cx, cy, width, height, radius);
+        }
+
+        /** 只动弹簧，不改“摆的位置和大小”（收起用）。 */
+        private void move(float cx, float cy, float width, float height, float radius) {
+            x.config(SHAPE_X_K, rigid ? 1f : SHAPE_X_Z);
+            y.config(SHAPE_Y_K, rigid ? 1f : SHAPE_Y_Z);
+            w.config(SHAPE_X_K, rigid ? 1f : SHAPE_X_Z);
+            h.config(SHAPE_Y_K, rigid ? 1f : SHAPE_Y_Z);
+            r.config(SHAPE_X_K, rigid ? 1f : SHAPE_X_Z);
             x.to(cx);
             y.to(cy);
             w.to(width);
@@ -352,6 +453,7 @@ final class GlassBlobMath {
 
         /** 同 place，但位置、宽高、圆角五根弹簧都用给的 (刚度, 阻尼比)（键组收起 / 展开的 config(380, 0.7)）。下一次 place 换回默认。 */
         void place(float cx, float cy, float width, float height, float radius, float stiffness, float ratio) {
+            placed(cx, cy, width, height);
             x.config(stiffness, ratio);
             y.config(stiffness, ratio);
             w.config(stiffness, ratio);
@@ -366,6 +468,12 @@ final class GlassBlobMath {
 
         /** 直接跳过去，所有弹簧停下。 */
         void snap(float cx, float cy, float width, float height, float radius) {
+            placed(cx, cy, width, height);
+            jump(cx, cy, width, height, radius);
+        }
+
+        /** 同 snap，只是不改“摆的位置和大小”（收起停进远处、从点长出来用）。 */
+        private void jump(float cx, float cy, float width, float height, float radius) {
             x.snap(cx);
             y.snap(cy);
             w.snap(width);
@@ -389,21 +497,43 @@ final class GlassBlobMath {
         /** 收起：缩成一个点、退到 (cx, cy)，到位后停进远处。 */
         void hideInto(float cx, float cy) {
             present = false;
-            place(cx, cy, 0f, 0f, 0f);
+            move(cx, cy, 0f, 0f, 0f);
         }
 
         /** 从 (fromX, fromY) 的一个点长出来（停着的才从那个点起步；正在收起的就地掉头）。 */
         void showFrom(float fromX, float fromY) {
-            if (parked) snap(fromX, fromY, 0f, 0f, 0f);
+            if (parked) jump(fromX, fromY, 0f, 0f, 0f);
             parked = false;
             present = true;
         }
 
-        // ---- 手势 ----
+        /** 设成 rigid：按下进度、鼓起、跟手、拉伸当场归零；位置、大小、圆角弹簧换成临界阻尼（place 照样能挪它，只是不过冲）。 */
+        void rigid(boolean yes) {
+            rigid = yes;
+            if (!yes) return;
+            press.snap(0f);
+            bulge.snap(0f);
+            offX.snap(0f);
+            offY.snap(0f);
+            still();
+            x.config(SHAPE_X_K, 1f);
+            y.config(SHAPE_Y_K, 1f);
+            w.config(SHAPE_X_K, 1f);
+            h.config(SHAPE_Y_K, 1f);
+            r.config(SHAPE_X_K, 1f);
+        }
+
+        /** 真的能拖着走：draggable 且不是 rigid。 */
+        boolean drags() {
+            return draggable && !rigid;
+        }
+
+        // ---- 手势（rigid 的块：按下、挪动都不理）----
 
         void pressAt(float px, float py) {
             startX = px;
             startY = py;
+            if (rigid) return;
             press.to(1f);
             offX.snap(0f);
             offY.snap(0f);
@@ -415,6 +545,7 @@ final class GlassBlobMath {
 
         /** 按钮式：记下手指离按下点多远（GlassTouch.Highlight.move 也是直接跳过去）。拖着走的：位置追 (目标)。 */
         void moveTo(float px, float py, float targetX, float targetY) {
+            if (rigid) return;
             offX.snap(px - startX);
             offY.snap(py - startY);
             if (draggable) {
@@ -450,12 +581,12 @@ final class GlassBlobMath {
             offX.step(dt);
             offY.step(dt);
             if (!present && (w.x <= 0f || h.x <= 0f)) {
-                snap(x.target, y.target, 0f, 0f, 0f);
+                jump(x.target, y.target, 0f, 0f, 0f);
                 parked = true;
                 return false;
             }
             final float shortSide = Math.max(1f, Math.min(w.x, h.x));
-            final float vx = draggable ? x.v : 0f, vy = draggable ? y.v : 0f;
+            final float vx = drags() ? x.v : 0f, vy = drags() ? y.v : 0f;
             final float speedPx = (float) Math.sqrt(vx * vx + vy * vy);
             if (speedPx / shortSide > DIRECTION_MIN_SPEED) {
                 dirX = vx / speedPx;
@@ -479,16 +610,56 @@ final class GlassBlobMath {
          *   按钮式：中心 += buttonShift(跟手位移, 短边)（:155）；横竖各用 buttonScaleX / buttonScaleY（:161、:169）
          *   拖着走的：横竖同一个缩放，另外沿运动方向拉伸（along / across，step 里算好，逆矩阵进着色器）
          */
+        /**
+         * 整层的原点挪了（承载的视图自己往上 / 往下长了一截）：位置、按下点一起挪同样多。弹簧的进度不动，
+         * 正在演的回弹、长出来、收回去都接着演，只是换了坐标。（微信模块用：玻璃的画布往上长出放卡片的地方。）
+         */
+        void shift(float dx, float dy) {
+            x.x += dx;
+            x.target += dx;
+            y.x += dy;
+            y.target += dy;
+            startX += dx;
+            startY += dy;
+            cx += dx;
+            cy += dy;
+        }
+
         void look(float growPx) {
             float bw = Math.max(0f, w.x), bh = Math.max(0f, h.x);
-            float s = GlassControlMath.buttonScale(press.x + bulge.x, Math.max(1f, bh), growPx);
+            if (rigid) {
+                // 不 duang：就是弹簧现在的位置、大小、圆角，不鼓、不挪、不拉伸
+                cx = x.x;
+                cy = y.x;
+                hw = bw * 0.5f;
+                hh = bh * 0.5f;
+                radius = Math.max(0f, Math.min(r.x, Math.min(hw, hh)));
+                warp[0] = 1f;
+                warp[1] = 0f;
+                warp[2] = 0f;
+                warp[3] = 1f;
+                distanceScale = 1f;
+                return;
+            }
+            // 大块（短边 > 100dp）：长高、拉伸、粘着挪都按尺寸封顶（见“大块”那一节）；小块和原版一模一样
+            final float dpPx = growPx / GROW_DP;
+            final boolean big = growPx > 0f && panel(bw, bh, dpPx);
+            final float grow = big ? panelGrow(bw, bh, growPx) : growPx;
+            float s = GlassControlMath.buttonScale(press.x + bulge.x, Math.max(1f, bh), grow);
             float sx = s, sy = s, shiftX = 0f, shiftY = 0f;
             if (!draggable && bw > 0f && bh > 0f) {
-                float min = Math.min(bw, bh);
-                shiftX = GlassControlMath.buttonShift(offX.x, min);
-                shiftY = GlassControlMath.buttonShift(offY.x, min);
-                sx = GlassControlMath.buttonScaleX(s, offX.x, offY.x, bw, bh, growPx);
-                sy = GlassControlMath.buttonScaleY(s, offX.x, offY.x, bw, bh, growPx);
+                if (big) {
+                    shiftX = panelShift(offX.x, bw, bh, dpPx);
+                    shiftY = panelShift(offY.x, bw, bh, dpPx);
+                    sx = panelScaleX(s, offX.x, offY.x, bw, bh, grow, dpPx);
+                    sy = panelScaleY(s, offX.x, offY.x, bw, bh, grow, dpPx);
+                } else {
+                    float min = Math.min(bw, bh);
+                    shiftX = GlassControlMath.buttonShift(offX.x, min);
+                    shiftY = GlassControlMath.buttonShift(offY.x, min);
+                    sx = GlassControlMath.buttonScaleX(s, offX.x, offY.x, bw, bh, growPx);
+                    sy = GlassControlMath.buttonScaleY(s, offX.x, offY.x, bw, bh, growPx);
+                }
             }
             cx = x.x + shiftX;
             cy = y.x + shiftY;
@@ -509,6 +680,105 @@ final class GlassBlobMath {
 
         boolean visible() {
             return !parked && hw > 0f && hh > 0f;
+        }
+
+        // ---- 这一帧相对“摆的位置和大小”（最近一次 place / snap 给的）：面板里的字靠它跟着动 ----
+
+        /** 中心相对摆的位置挪了多少（像素）。收起时一路挪向收起点。 */
+        float shiftX() {
+            return cx - placedX;
+        }
+
+        float shiftY() {
+            return cy - placedY;
+        }
+
+        /**
+         * 宽相对摆的宽的倍数：鼓起 / 按钮式拉长已经在 hw 里；拖着走的拉伸（沿 dir 拉 along、垂直 across）取形变矩阵的对角
+         * along·dirX² + across·dirY²（斜着拖时是近似，字不会被拧歪）。收起时从 1 一路缩到 0。摆的宽 ≤ 0 返回 0。
+         */
+        float scaleX() {
+            if (!(placedW > 0f)) return 0f;
+            return 2f * hw / placedW * stretchX();
+        }
+
+        float scaleY() {
+            if (!(placedH > 0f)) return 0f;
+            return 2f * hh / placedH * stretchY();
+        }
+
+        /** 摆的坐标系里的一点 px（比如面板里一个键的中心）这一帧该在哪：cx + (px − 摆的中心x) × scaleX。缩放围着这一帧的中心。 */
+        float mapX(float px) {
+            return cx + (px - placedX) * scaleX();
+        }
+
+        float mapY(float py) {
+            return cy + (py - placedY) * scaleY();
+        }
+
+        private float stretchX() {
+            if (!drags()) return 1f;
+            float a = Math.max(0.05f, along), b = Math.max(0.05f, across);
+            return a * dirX * dirX + b * dirY * dirY;
+        }
+
+        private float stretchY() {
+            if (!drags()) return 1f;
+            float a = Math.max(0.05f, along), b = Math.max(0.05f, across);
+            return a * dirY * dirY + b * dirX * dirX;
+        }
+    }
+
+    // ================================================================= 排帧
+
+    /**
+     * 管“要不要往 Choreographer 挂一次帧回调”，保证任何时候最多挂着一个（GlassBlob 用；抽出来是为了在电脑上能测）。
+     * 帧里会叫外面的 onFrame：回调里调 place / snap / fill 这些会走 changed() 的方法时，不当场挂，只记一笔；
+     * 这一帧收尾时，弹簧还在动、或者回调真的让弹簧动起来了，才再挂一次。回调里 place 同一个值（弹簧不动）不会多出一帧。
+     */
+    static final class FrameGate {
+        private boolean posted, inFrame, asked;
+
+        /** 有东西变了想要一帧：返回 true = 调用的人现在去 postFrameCallback（已经挂着、或者正在帧里，都返回 false）。 */
+        boolean ask() {
+            if (inFrame) {
+                asked = true;
+                return false;
+            }
+            if (posted) return false;
+            posted = true;
+            return true;
+        }
+
+        /** 帧回调开始跑：挂着的那个已经用掉了。 */
+        void begin() {
+            posted = false;
+            inFrame = true;
+            asked = false;
+        }
+
+        /**
+         * 这一帧收尾。busy = 推完弹簧之后还在动；movingNow = 跑完 onFrame 之后还有没有东西在动（只在回调里要过帧时才看）。
+         * 返回 true = 再挂一帧。
+         */
+        boolean end(boolean busy, boolean movingNow) {
+            inFrame = false;
+            final boolean again = busy || (asked && movingNow);
+            asked = false;
+            if (!again || posted) return false;
+            posted = true;
+            return true;
+        }
+
+        /** 拆下窗口 / 帧回调被摘掉。 */
+        void drop() {
+            posted = false;
+            inFrame = false;
+            asked = false;
+        }
+
+        boolean posted() {
+            return posted;
         }
     }
 
@@ -552,10 +822,11 @@ final class GlassBlobMath {
                             b.x.x, b.y.x, bhw, bhh, Math.max(0f, Math.min(b.r.x, Math.min(bhw, bhh))));
                     boolean now = GlassBlobMath.linked(state[at] == 1, g, k, hysteresis);
                     int s = now ? 1 : 0;
-                    if (state[at] != -1 && state[at] != s && !quiet[at]) {
+                    if (state[at] != -1 && state[at] != s && !quiet[at] && !(a.rigid && b.rigid)) {
+                        // rigid 的那块不挨冲量（融上 / 断开时它不晃），另一块照旧 duang
                         float dv = now ? MERGE_KICK : SPLIT_KICK;
-                        a.bulge.kick(dv);
-                        b.bulge.kick(dv);
+                        if (!a.rigid) a.bulge.kick(dv);
+                        if (!b.rigid) b.bulge.kick(dv);
                         events++;
                     }
                     state[at] = s;
@@ -638,11 +909,12 @@ final class GlassBlobMath {
     // ================================================================= 着色器
 
     /** Java 要设的全部 uniform（不含输入画面 content）。测试核对：每个名字在 AGSL 里声明了、也用到了。 */
-    static final String[] SHAPE_U = {"shape0", "shape1", "shape2", "shape3"};
-    static final String[] WARP_U = {"warp0", "warp1", "warp2", "warp3"};
-    static final String[] CORNER_U = {"corner0", "corner1", "corner2", "corner3"};
-    static final String[] FILL_U = {"fill0", "fill1", "fill2", "fill3"};
-    static final String[] GLOW_U = {"glow0", "glow1", "glow2", "glow3"};
+    /** 每组 MAX（8）个名字：四块那支只设前 4 个（slotsOf(AGSL) = 4），八块那支 8 个全设。 */
+    static final String[] SHAPE_U = {"shape0", "shape1", "shape2", "shape3", "shape4", "shape5", "shape6", "shape7"};
+    static final String[] WARP_U = {"warp0", "warp1", "warp2", "warp3", "warp4", "warp5", "warp6", "warp7"};
+    static final String[] CORNER_U = {"corner0", "corner1", "corner2", "corner3", "corner4", "corner5", "corner6", "corner7"};
+    static final String[] FILL_U = {"fill0", "fill1", "fill2", "fill3", "fill4", "fill5", "fill6", "fill7"};
+    static final String[] GLOW_U = {"glow0", "glow1", "glow2", "glow3", "glow4", "glow5", "glow6", "glow7"};
     static final String[] GLOBAL_U = {"offset", "merge", "refractionHeight", "refractionAmount", "rimWidth", "rimSoft", "rimAlpha",
             "rimFalloff", "lightDir", "shadowShift", "touchPoint"};
     /** 输入画面的名字（交给 RenderEffect.createRuntimeShaderEffect）。 */
@@ -867,4 +1139,257 @@ final class GlassBlobMath {
                 return half4(result);
             }
             """;
+
+    /**
+     * 八块那支（第五步甲新写的，**没在真机上编过**）。逐行照上面四块那支展开，写法一样都没多：
+     *   - uniform：shape / warp / corner / fill / glow 每组从 0..3 续到 0..7，紧跟在 *3 后面；全局的那 11 个一样
+     *   - 辅助函数（sdRoundedRect 到 rimGrad）一字不差
+     *   - sceneSd、main 的 d0..d3 / h1..h3、梯度 g、亮边 rg：照同样的句子续写 4..7 块（每块一句，顺序和四块那支一样往后接）
+     *   - fl、gw：同一个嵌套的 mix，多套四层（h4..h7）
+     *   - 其余（阴影、覆盖率、折射、铺色、手指光、亮边、拼起来）一字不差
+     * 仍然没有数组、没有循环、没有注释、没有非 ASCII、没有 #define；内建函数和四块那支同一张单子。测试里逐段核对过这些。
+     * 编不过时 GlassBlob 打 "glass: blob8 shader failed: …"，那个 GlassBlob 前四块退回四块那支、后面的画色块。
+     */
+    static final String AGSL8 = """
+            uniform shader content;
+
+            uniform float2 offset;
+            uniform float4 shape0;
+            uniform float4 shape1;
+            uniform float4 shape2;
+            uniform float4 shape3;
+            uniform float4 shape4;
+            uniform float4 shape5;
+            uniform float4 shape6;
+            uniform float4 shape7;
+            uniform float4 warp0;
+            uniform float4 warp1;
+            uniform float4 warp2;
+            uniform float4 warp3;
+            uniform float4 warp4;
+            uniform float4 warp5;
+            uniform float4 warp6;
+            uniform float4 warp7;
+            uniform float2 corner0;
+            uniform float2 corner1;
+            uniform float2 corner2;
+            uniform float2 corner3;
+            uniform float2 corner4;
+            uniform float2 corner5;
+            uniform float2 corner6;
+            uniform float2 corner7;
+            uniform float4 fill0;
+            uniform float4 fill1;
+            uniform float4 fill2;
+            uniform float4 fill3;
+            uniform float4 fill4;
+            uniform float4 fill5;
+            uniform float4 fill6;
+            uniform float4 fill7;
+            uniform float glow0;
+            uniform float glow1;
+            uniform float glow2;
+            uniform float glow3;
+            uniform float glow4;
+            uniform float glow5;
+            uniform float glow6;
+            uniform float glow7;
+            uniform float merge;
+            uniform float refractionHeight;
+            uniform float refractionAmount;
+            uniform float rimWidth;
+            uniform float rimSoft;
+            uniform float rimAlpha;
+            uniform float rimFalloff;
+            uniform float2 lightDir;
+            uniform float4 shadowShift;
+            uniform float4 touchPoint;
+
+            float sdRoundedRect(float2 coord, float2 halfSize, float radius) {
+                float2 cornerCoord = abs(coord) - (halfSize - float2(radius));
+                float outside = length(max(cornerCoord, 0.0)) - radius;
+                float inside = min(max(cornerCoord.x, cornerCoord.y), 0.0);
+                return outside + inside;
+            }
+
+            float safeSign(float value) {
+                return value < 0.0 ? -1.0 : 1.0;
+            }
+
+            float2 safeNormalize(float2 value, float2 fallback) {
+                float len = length(value);
+                if (len > 0.001) {
+                    return value / len;
+                }
+                return fallback;
+            }
+
+            float2 gradSdRoundedRect(float2 coord, float2 halfSize, float radius) {
+                float2 cornerCoord = abs(coord) - (halfSize - float2(radius));
+                if (cornerCoord.x >= 0.0 || cornerCoord.y >= 0.0) {
+                    float2 outside = max(cornerCoord, 0.0);
+                    float outsideLength = length(outside);
+                    if (outsideLength > 0.001) {
+                        return sign(coord) * (outside / outsideLength);
+                    }
+                    float useX = step(cornerCoord.y, cornerCoord.x);
+                    return float2(
+                        useX * safeSign(coord.x),
+                        (1.0 - useX) * safeSign(coord.y)
+                    );
+                } else {
+                    float gradX = step(cornerCoord.y, cornerCoord.x);
+                    return sign(coord) * float2(gradX, 1.0 - gradX);
+                }
+            }
+
+            float circleMap(float x) {
+                return 1.0 - sqrt(1.0 - x * x);
+            }
+
+            float mergeWeight(float a, float b) {
+                return min(max(0.5 + 0.5 * (b - a) / merge, 0.0), 1.0);
+            }
+
+            float2 warpPoint(float2 q, float4 m) {
+                return float2(m.x * q.x + m.y * q.y, m.z * q.x + m.w * q.y);
+            }
+
+            float2 warpGrad(float2 g, float4 m) {
+                return float2(m.x * g.x + m.z * g.y, m.y * g.x + m.w * g.y);
+            }
+
+            float shapeSd(float2 p, float4 s, float4 m, float2 c) {
+                return sdRoundedRect(warpPoint(p - s.xy, m), s.zw, c.x) * c.y;
+            }
+
+            float2 shapeGrad(float2 p, float4 s, float4 m, float2 c) {
+                float gradRadius = min(c.x * 1.5, min(s.z, s.w));
+                return warpGrad(gradSdRoundedRect(warpPoint(p - s.xy, m), s.zw, gradRadius), m);
+            }
+
+            float2 rimGrad(float2 p, float4 s, float4 m) {
+                return warpGrad(gradSdRoundedRect(warpPoint(p - s.xy, m), s.zw, min(s.z, s.w)), m);
+            }
+
+            float sceneSd(float2 p) {
+                float d = shapeSd(p, shape0, warp0, corner0);
+                float b = shapeSd(p, shape1, warp1, corner1);
+                float h = mergeWeight(d, b);
+                d = mix(b, d, h) - merge * h * (1.0 - h);
+                b = shapeSd(p, shape2, warp2, corner2);
+                h = mergeWeight(d, b);
+                d = mix(b, d, h) - merge * h * (1.0 - h);
+                b = shapeSd(p, shape3, warp3, corner3);
+                h = mergeWeight(d, b);
+                d = mix(b, d, h) - merge * h * (1.0 - h);
+                b = shapeSd(p, shape4, warp4, corner4);
+                h = mergeWeight(d, b);
+                d = mix(b, d, h) - merge * h * (1.0 - h);
+                b = shapeSd(p, shape5, warp5, corner5);
+                h = mergeWeight(d, b);
+                d = mix(b, d, h) - merge * h * (1.0 - h);
+                b = shapeSd(p, shape6, warp6, corner6);
+                h = mergeWeight(d, b);
+                d = mix(b, d, h) - merge * h * (1.0 - h);
+                b = shapeSd(p, shape7, warp7, corner7);
+                h = mergeWeight(d, b);
+                d = mix(b, d, h) - merge * h * (1.0 - h);
+                return d;
+            }
+
+            half4 main(float2 coord) {
+                float2 p = coord + offset;
+
+                float d0 = shapeSd(p, shape0, warp0, corner0);
+                float d1 = shapeSd(p, shape1, warp1, corner1);
+                float d2 = shapeSd(p, shape2, warp2, corner2);
+                float d3 = shapeSd(p, shape3, warp3, corner3);
+                float d4 = shapeSd(p, shape4, warp4, corner4);
+                float d5 = shapeSd(p, shape5, warp5, corner5);
+                float d6 = shapeSd(p, shape6, warp6, corner6);
+                float d7 = shapeSd(p, shape7, warp7, corner7);
+                float h1 = mergeWeight(d0, d1);
+                float d = mix(d1, d0, h1) - merge * h1 * (1.0 - h1);
+                float h2 = mergeWeight(d, d2);
+                d = mix(d2, d, h2) - merge * h2 * (1.0 - h2);
+                float h3 = mergeWeight(d, d3);
+                d = mix(d3, d, h3) - merge * h3 * (1.0 - h3);
+                float h4 = mergeWeight(d, d4);
+                d = mix(d4, d, h4) - merge * h4 * (1.0 - h4);
+                float h5 = mergeWeight(d, d5);
+                d = mix(d5, d, h5) - merge * h5 * (1.0 - h5);
+                float h6 = mergeWeight(d, d6);
+                d = mix(d6, d, h6) - merge * h6 * (1.0 - h6);
+                float h7 = mergeWeight(d, d7);
+                d = mix(d7, d, h7) - merge * h7 * (1.0 - h7);
+
+                if (d > shadowShift.z + abs(shadowShift.x) + abs(shadowShift.y) + 1.0) {
+                    return half4(0.0, 0.0, 0.0, 0.0);
+                }
+
+                float shadow = 0.0;
+                if (d > -1.0) {
+                    float ss = sceneSd(p - shadowShift.xy);
+                    shadow = shadowShift.w * (1.0 - smoothstep(-shadowShift.z, shadowShift.z, ss));
+                }
+
+                float cover = min(max(0.5 - d, 0.0), 1.0);
+                if (cover <= 0.0) {
+                    return half4(0.0, 0.0, 0.0, shadow);
+                }
+
+                float2 g = shapeGrad(p, shape0, warp0, corner0);
+                g = mix(shapeGrad(p, shape1, warp1, corner1), g, h1);
+                g = mix(shapeGrad(p, shape2, warp2, corner2), g, h2);
+                g = mix(shapeGrad(p, shape3, warp3, corner3), g, h3);
+                g = mix(shapeGrad(p, shape4, warp4, corner4), g, h4);
+                g = mix(shapeGrad(p, shape5, warp5, corner5), g, h5);
+                g = mix(shapeGrad(p, shape6, warp6, corner6), g, h6);
+                g = mix(shapeGrad(p, shape7, warp7, corner7), g, h7);
+                float4 fl = mix(fill7, mix(fill6, mix(fill5, mix(fill4, mix(fill3, mix(fill2, mix(fill1, fill0, h1), h2), h3), h4), h5), h6), h7);
+                float gw = mix(glow7, mix(glow6, mix(glow5, mix(glow4, mix(glow3, mix(glow2, mix(glow1, glow0, h1), h2), h3), h4), h5), h6), h7);
+
+                float neck = min(length(g), 1.0);
+                float2 grad = safeNormalize(g, float2(0.0));
+                float2 refractedCoord = coord;
+                if (-d < refractionHeight) {
+                    float sd = min(d, 0.0);
+                    float amount = circleMap(1.0 - -sd / refractionHeight) * refractionAmount * neck;
+                    refractedCoord = coord + amount * grad;
+                }
+
+                float4 color = float4(content.eval(refractedCoord));
+                color = fl + color * (1.0 - fl.a);
+                color = color + float4(gw);
+
+                float spot = 1.0 - smoothstep(touchPoint.w * 0.5, touchPoint.w, distance(p, touchPoint.xy));
+                color = color + float4(touchPoint.z * spot);
+
+                float band = 1.0 - smoothstep(rimWidth - rimSoft, rimWidth + rimSoft, -d);
+                if (band > 0.0) {
+                    float2 rg = rimGrad(p, shape0, warp0);
+                    rg = mix(rimGrad(p, shape1, warp1), rg, h1);
+                    rg = mix(rimGrad(p, shape2, warp2), rg, h2);
+                    rg = mix(rimGrad(p, shape3, warp3), rg, h3);
+                    rg = mix(rimGrad(p, shape4, warp4), rg, h4);
+                    rg = mix(rimGrad(p, shape5, warp5), rg, h5);
+                    rg = mix(rimGrad(p, shape6, warp6), rg, h6);
+                    rg = mix(rimGrad(p, shape7, warp7), rg, h7);
+                    float facing = pow(abs(dot(safeNormalize(rg, float2(0.0)), lightDir)), rimFalloff);
+                    float rim = rimAlpha * band * facing * min(length(rg), 1.0);
+                    color = color + float4(rim);
+                }
+
+                color = min(max(color, 0.0), 1.0);
+                float4 result = color * cover + float4(0.0, 0.0, 0.0, shadow) * (1.0 - cover);
+                return half4(result);
+            }
+            """;
+
+    /** 一支着色器装几块（AGSL8 → 8，其余 → 4）。 */
+    static int slotsOf(String agsl) {
+        return AGSL8.equals(agsl) ? MAX : MAX4;
+    }
+
 }

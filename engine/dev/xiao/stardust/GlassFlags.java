@@ -56,6 +56,9 @@ package dev.xiao.stardust;
  *   orbWake（开）    第五轮第二段（第三拨第 13 条）：窗口里有东西在滚动（ViewTreeObserver 的滚动回调，手指一拖列表就到），吉祥物两秒内不降帧，
  *                     照每秒 120 帧续；两秒没再滚回到 orbCalm。只管 orbCalm 开着的时候，长相不变。
  *
+ *   blobLean（开）   第五步（主控）：融合玻璃（GlassBlob）加过第 5 块、但这一帧看得见的不超过四块时，挂四块那支着色器（GlassBlob.pick）。
+ *                     关 = 加过第 5 块就一直用八块那支。长相不变，只省显卡。
+ *
  * 名字照开工卡“主控补的裁决”第 1、2、3 条：effectCache、oneClip、body。
  */
 final class GlassFlags {
@@ -66,13 +69,14 @@ final class GlassFlags {
     static boolean sheetStill = true, orbCalm = true, tabsLayer = true;
     static boolean bubbleLayer = true, rowCull = true;
     static boolean orbWake = true;
+    static boolean blobLean = true;
 
     /** 开关被 parse 改动之后要做的事（GlassSurface 挂上“让所有玻璃重画”）。 */
     static Runnable onChange;
 
     static final String[] NAMES = {"effectCache", "inner", "oneClip", "push", "props", "trackCache", "childClip", "cull", "sceneCache",
             "highlight", "body", "panelLayer", "softTail",
-            "sheetStill", "orbCalm", "tabsLayer", "bubbleLayer", "rowCull", "orbWake"};
+            "sheetStill", "orbCalm", "tabsLayer", "bubbleLayer", "rowCull", "orbWake", "blobLean"};
 
     /**
      * 计数的下标：硬重画（宿主重录）、软更新（只动玻璃自己的节点）、底图重录、追帧、整块节点重录、成品层重录、
@@ -121,6 +125,7 @@ final class GlassFlags {
             case "bubbleLayer": return bubbleLayer;
             case "rowCull": return rowCull;
             case "orbWake": return orbWake;
+            case "blobLean": return blobLean;
             default: return false;
         }
     }
@@ -146,6 +151,7 @@ final class GlassFlags {
             case "bubbleLayer": bubbleLayer = on; return true;
             case "rowCull": rowCull = on; return true;
             case "orbWake": orbWake = on; return true;
+            case "blobLean": blobLean = on; return true;
             default: return false;
         }
     }

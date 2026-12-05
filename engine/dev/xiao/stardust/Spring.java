@@ -97,7 +97,7 @@ final class Spring implements Choreographer.FrameCallback {
     @Override
     public void doFrame(long nanos) {
         if (!running) return;
-        float dt = last == 0 ? 1f / 90f : Math.min((nanos - last) / 1e9f, 1f / 24f);
+        float dt = (last == 0 ? 1f / 90f : Math.min((nanos - last) / 1e9f, 1f / 24f)) * GlassBlobMath.timeScale;   // timeScale：样板页的变速键，平时是 1
         last = nanos;
         final int steps = 4;
         float h = dt / steps;
