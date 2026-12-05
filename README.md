@@ -10,9 +10,65 @@ Liquid glass, particle effects and anti-recall for WeChat on Android — an Xpos
 
 > **The anti-recall is built in and is ported from [WeKit](https://github.com/Ujhhgtg/WeKit) (GPL-3.0).** How the recall is intercepted and how a recalled message is marked both come from WeKit's `AntiMessageRecall.kt` — thank you. That is also why this project as a whole is licensed under GPL-3.0. You do not need to install WeKit.
 
-The module has no UI of its own and no network access, and it does not read or send your messages. Apart from the anti-recall (which intercepts the "message recalled" notice so that the message is kept), it only changes how things *look and move* inside WeChat's own process.
+The module requests no permissions, has no network access, and does not read or send your messages. The APK comes with a small app of its own (the "星尘" launcher icon): an opening animation, a first-run guide (try the effects, then let it set the module up for WeChat), a hands-on showcase of the glass and the particles, an install check with conflict detection, a few switches, and the notices. The guide asks for root once, only to enable the module and restart WeChat; you can decline and do those steps by hand (see [Download and install](#download-and-install)). Apart from the anti-recall (which intercepts the "message recalled" notice so that the message is kept), it only changes how things *look and move* inside WeChat's own process.
 
 > Not affiliated with Tencent or WeChat. Use at your own risk — see [Disclaimer](#disclaimer).
+
+## Demo
+
+Recorded on the author's phone (OnePlus 9 Pro, WeChat 8.0.78, dark mode). Unrelated parts of the screen are blacked out.
+
+**Light on the input bar** — the rim highlight follows your finger
+
+<img src="docs/demo-input-light.gif" width="420" alt="Light on the input bar">
+
+**The "+" (more) card** — liquid glass with a jelly feel; the animation can be interrupted halfway
+
+<img src="docs/demo-more-card.gif" width="420" alt="The more card">
+
+**Sending a message** — the bubble assembles from particles
+
+<img src="docs/demo-send.gif" width="420" alt="Particles when sending a message">
+
+**Receiving, the other side recalls, anti-recall** — the recalled message blows away into the notice, then assembles back in place
+
+<img src="docs/demo-recall.gif" width="420" alt="Recall animation and anti-recall">
+
+**The droplet on the tab bar** — the selected tab is a glass slider you can drag
+
+<img src="docs/demo-tabbar.gif" width="420" alt="The droplet slider on the tab bar">
+
+## Download and install
+
+No need to build it yourself: get `stardust-0.1.0.apk` from [Releases](https://github.com/MichaelXZY6/Stardust/releases/latest).
+
+Requirements: a rooted phone with LSPosed or Vector; Android 13 or newer; WeChat 8.0.78 (on other versions parts may not work, see [Status](#status)).
+
+1. Install the APK like any other app. A "星尘" (Stardust) icon appears on the home screen.
+2. Open Stardust. The first time, it walks you through a short guide (shown once); just keep tapping "下一步" (Next):
+   - Try it first: drag the glass droplets, tap a sample message away. These two steps must be done before you can go on.
+   - Check the phone: Android version, WeChat version, whether the glass shader works.
+   - Grant root once. Magisk shows a prompt: allow it. KernelSU / APatch show no prompt: open their manager → Superuser, switch "星尘" on, then come back and tap "再试一次" (Try again).
+   - One-tap activation: enables Stardust in LSPosed / Vector and adds WeChat to its scope for you.
+   - Restart WeChat, then confirm that the module is really running inside it.
+3. Open WeChat. If the input bar and the tab bar are glass, it works.
+
+**What root is used for.** Three things only: enabling Stardust in the module manager, adding WeChat (`com.tencent.mm`) to Stardust's scope, and force-stopping WeChat so that it starts again with the module. The first two go through the manager's own command line (`/data/adb/lspd/cli`); if your manager does not have it, the guide switches to the manual steps by itself. Every command it runs is in `src/dev/xiao/stardust/AppGuide.java`, a handful of lines. A cloned (second-user) WeChat has to be ticked in the manager by hand.
+
+**Without root access for the app.** Tap "不给 root，我自己手动来" (No root, I'll do it by hand) in the guide, then:
+
+1. Open the LSPosed / Vector manager → Modules → "星尘" (Stardust) → switch it on.
+2. Scope: **WeChat only** (`com.tencent.mm`); it is usually ticked for you.
+3. **Force-stop** WeChat in the system settings and open it again.
+
+Not sure later whether it works? Open Stardust → the "检查" (Check) tab. It asks the module inside WeChat whether it is running, shows the WeChat version, lists other modules that may clash, and says what to do about each; "重新引导" there runs the guide again.
+
+Updating: install the new APK over the old one and force-stop WeChat once. Uninstalling: remove "星尘" from the system app list and force-stop WeChat.
+
+If you use another module that already replaces WeChat's bottom tab bar (WeChat-LiquidGlass, for example), turn one of them off: the Check tab can switch Stardust's glass tab bar off. Running next to WeKit is fine: anti-recall is handed over to WeKit automatically.
+
+The Check tab has four switches: built-in anti-recall (auto / always on / off), glass tab bar, particle animations, glass animation speed. Changes are stored inside WeChat and survive a restart. Finer values: see "Tuning without rebuilding" below.
+
 
 ## What it does
 
@@ -22,7 +78,9 @@ The module has no UI of its own and no network access, and it does not read or s
   - With text, the field grows to the right and swallows the plus key, and a green "Send" pill pops in; when the text no longer fits on one line the three pieces fuse into one rounded panel, text across the full width on top, keys in a row underneath.
   - Tapping "+" or the emoji key no longer pushes a whole panel up from the bottom: the glass itself grows into a card floating above the input bar (300 × 188 for plus, right-aligned; full width × 196 for emoji). The content is still WeChat's own page with all its functions; horizontal swipes inside the card page and scroll as usual.
   - All glass animations run at 0.6× speed by default (`speed`).
-- Pop-ups: the long-press message menu, the "+" menu, confirmation dialogs and bottom sheets.
+- Home top bar: the title, search and "+" each sit on their own piece of glass (the text and icons are still WeChat's, in their original places), and the bar's solid background becomes a top-to-bottom fade that follows WeChat's dark or light colour.
+  - Tap "+" and that glass ball grows into the menu card; tap anywhere and it shrinks back into the ball. Same springs as the plus card in chats.
+- Pop-ups: the long-press message menu, the "+" menu on other pages, confirmation dialogs and bottom sheets.
 - Bottom tab bar: a floating glass pill with a draggable "droplet" on the selected tab.
 
 **Particle dissolve** (the "Thanos snap": the thing breaks into dust and is blown away, then the gap closes)
@@ -37,7 +95,7 @@ The module has no UI of its own and no network access, and it does not read or s
 - If you were not in that chat: the next time you open it the message's place first shows the "recalled a message" note; once the note has been on screen in front of you for two seconds it blows away and the message reassembles. If the message is not on screen nothing plays: the two seconds only start when you scroll to it. Each recall is played once; several of them start 0.3 s apart.
 - While the note is shown the row folds down to the note's height (no large blank where a recalled picture was) and opens again when the note blows away.
 - Until you have seen a kept recall, that chat's preview on the main page shows the recall note first; it goes back to the kept message after you open the chat and watch it (only the text on screen is changed, never WeChat's data).
-- Running next to WeKit is fine: each recall is handled by exactly one of the two (whichever sees it first), and the animation plays in both cases. To leave it all to WeKit, set `antirecall` to 0.
+- Running next to WeKit is fine, and automatic by default: when the module sees WeKit running inside WeChat it does not intercept recalls itself and leaves anti-recall entirely to WeKit, only playing the animation (make sure WeKit's own anti-recall is switched on, otherwise neither of them keeps the message). Without WeKit it intercepts recalls itself. To intercept regardless of WeKit, set `antirecall` to 1 (with both on, each recall is handled by whichever sees it first); 0 = never intercept.
 - With `antirecall` at 0 and no other anti-recall module: the bubble dissolves and the message is gone, as WeChat intended.
 
 **Send animation**
@@ -67,35 +125,31 @@ What has and has not been confirmed on a device:
 - **The input-bar cards** ("+" and emoji growing into glass cards) were used on the author's phone in the latest build: the bar no longer jumps with WeChat's panel while a card opens or closes. WeChat moves its panel during the draw step, so the module measures again in that same step and corrects within the frame; each open/close logs how many frames were corrected and how many were missed (0 missed on the author's phone). Not reviewed frame by frame from a recording.
 - Widening the text field to the full panel in multi-line mode, and moving WeChat's "full-screen input" key into the bottom row, are recent changes the author **has not specifically verified yet**.
 - Implemented but **not yet confirmed on a device**: multi-select delete, deleting a chat from the main list (after its latest fix) and the rarer delete actions.
-- This standalone repository builds, but this exact APK has not been installed on a device yet (the author's phone runs a private build with the same sources plus unrelated extras).
+- **Handing over to WeKit when it is present** is new: the way WeKit is recognised was checked on the author's phone (it is recognised while WeKit is active), but the whole path after the hand-over has not been verified specifically.
+- **The bundled app** (opening, showcase, check, notices) opens on the author's phone, and the glass and the particles render; asking WeChat for the status and storing the switches inside WeChat have not been verified with this APK enabled for WeChat.
+- **The first-run guide**: the opening, the two try-it steps, the phone check and the root request (its "no root" message) were seen on the author's phone; one-tap activation after root is granted has been run once on the author's phone (KernelSU + Vector: afterwards the module was enabled with WeChat in its scope); whether the last two steps — restarting WeChat and confirming — behaved exactly as the screen says was not checked separately.
+- **The home top bar glass and the "+" menu card** are the newest addition, used for one evening on the author's phone in dark mode, through several rounds of fixes. Confirmed: the bar attaches (after a cold start it keeps looking for ten seconds), "+" grows from the ball into the card and back, and the duplicate title row WeChat keeps inside the list is hidden (from logs and the author's own eyes). **Not looked at**: light mode; the Contacts, Discover and Me tabs; other WeChat versions.
+- The APK built from this standalone repository has been enabled for WeChat once on the author's phone (the build without the home top bar); the build with the home top bar has been used in a private build (same sources plus unrelated extras), and this APK itself has not been enabled for WeChat yet.
 
-## Build
+## Building it yourself (optional)
 
 No Gradle and no network: one shell script that calls `javac`, `d8`, `aapt2`, `zipalign` and `apksigner`.
 
 Requirements: JDK 17+, an Android SDK with any `build-tools` and a `platforms/android-33` or newer.
 
 ```bash
-./build.sh            # -> out/stardust-0.1.0.apk
-./build.sh check      # compile only
-./build.sh install    # build, install over adb, restart WeChat
+bash build.sh         # -> out/stardust-0.1.0.apk
+bash build.sh check      # compile only
+bash build.sh install    # build, install over adb, restart WeChat
 ```
 
 Environment variables: `ANDROID_SDK_ROOT` (or `ANDROID_HOME`), `JAVA_HOME`, `STARDUST_BUILD_TOOLS`, `STARDUST_PLATFORM`, `STARDUST_KEYSTORE`, `STARDUST_KEYSTORE_PASS`, `STARDUST_KEY_ALIAS`. Without a keystore the script signs with the standard Android debug key (`~/.android/debug.keystore`, created if it does not exist; it is outside the repository).
 
 The Xposed API is not downloaded: `stubs/` contains signature-only stand-ins that are used at compile time and left out of the APK.
 
-## Install
-
-1. Install the APK and enable the module in LSPosed / Vector.
-2. Scope: **WeChat only** (`com.tencent.mm`). This is the recommended scope declared by the module.
-3. Force-stop and reopen WeChat.
-
-If you use another module that already replaces WeChat's bottom tab bar, turn one of them off (here: `tabbar` = 0, see below).
-
 ## Tuning without rebuilding
 
-Every number worth tuning can be changed at runtime with a broadcast. Values live in memory only and reset when WeChat restarts.
+Every number worth tuning can be changed at runtime with a broadcast. Values set this way live in memory only and reset when WeChat restarts (only the four switches in the Stardust app are stored).
 
 ```bash
 adb shell am broadcast -a dev.xiao.stardust.SET -p com.tencent.mm --es k <key> --ef v <value>
@@ -111,7 +165,7 @@ adb shell am broadcast -a dev.xiao.stardust.SET -p com.tencent.mm --es k <key> -
 | `send.dump` | 0 | Developer aid: 1 = save every captured row as a PNG in WeChat's cache directory (the pictures show your messages; delete them afterwards) |
 | `in.speed` | 1.3 | Speed of "assemble from particles", shared by sending and by the return after a recall (higher = faster) |
 | `in.spread` | 3.2 | How far out the particles come in from (1 = same distance as a dissolve) |
-| `antirecall` | 1 | Built-in anti-recall on/off (0 = recalls are not intercepted) |
+| `antirecall` | -1 | Built-in anti-recall: -1 = automatic (left to WeKit when it is running), 1 = always on, 0 = recalls are not intercepted |
 | `send.deep` | 0 | 1 = capture the row through an off-screen hardware canvas instead of a software redraw |
 | `recall` | 1 | Recall animation on/off |
 | `recall.replay` | 1 | Replay recalls you did not see |
@@ -135,6 +189,9 @@ adb shell am broadcast -a dev.xiao.stardust.SET -p com.tencent.mm --es k <key> -
 | `card.eager` | 1 | The glass starts growing on tap, without waiting for WeChat to show the page |
 | `bar.smooth` | 1 | Continuous-curvature corners on the input-bar glass (0 = plain arcs) |
 | `bar.late` | 1 | Correct the bar's position during the draw step while a card opens or closes (0 = off; the bar lags one frame) |
+| `top.glass` | 1 | Glass and fade on the home top bar (0 = leave the bar as WeChat draws it) |
+| `top.ball` / `top.pill` / `top.fade` | 34 / 34 / 18 | Diameter of the search and "+" balls, height of the title pill, how far the fade reaches below the bar (dp) |
+| `plus.anim` | 1 | The home "+" menu grows out of the glass ball (0 = treat it like any other pop-up) |
 | `trace` | 0 | Log which table WeChat deletes from (names and numbers masked) |
 | `probe.note` | 0 | Developer aid: record pop-up windows to a file in WeChat's cache |
 
@@ -151,6 +208,7 @@ Logs: `adb logcat -s Stardust`.
 - **Glass.** `engine/` is a Java port of Kyant's liquid-glass library: a rounded-rectangle SDF, refraction with dispersion, highlights and shadows, all in AGSL. The module wraps WeChat's own views as the "backdrop" (`ViewSource`, `GlassShot`) and paints glass panels behind WeChat's untouched buttons and text fields (`ChatBar`, `Popups`, `Pieces`, `TabGlass`, `Looks`, `Volume`).
 - **Dissolve.** `Dust` snapshots a view, cuts it into cells and animates one GL point per cell in a vertex shader on a transparent `TextureView` above the window. Each particle's position is a closed-form function of time, so running time backwards reassembles the picture exactly.
 - **When to dissolve.** `Vanish` does not hook any delete function. It notices that you tapped something labelled like a destructive action, snapshots the lists on screen, and when a row is really gone it plays the dust at that row's old place and holds the gap open until the particles have left.
+- **Home top bar.** `TopBar` puts one fused glass view at the very bottom of the bar (its backdrop is the live content area, not a screenshot) and swaps WeChat's solid background for a gradient of the same colour; `TopPlus` keeps a hidden glass card in the page's window that takes over from the bar's ball when the "+" menu pops up and grows to the menu's size, while the rows inside remain WeChat's. Neither blocks or delays WeChat's own open and close.
 - **Anti-recall.** `AntiRecall` (ported from WeKit) runs after WeChat has parsed a "message recalled" notice and blanks the type in the parsed result, so WeChat does not treat it as a recall and the original message stays untouched. This is the only place where the module changes WeChat's data. The ids of kept messages are recorded in a text file in WeChat's private directory so that they can be marked.
 - **Recall animation.** `Recall` listens to the same parser, finds the row, checks whether the message was kept (by this module or another one), and plays either the dissolve alone or dissolve → note → reassemble.
 - **Send.** `Send` watches the chat list before each frame. A row that shows up for the first time and was created seconds ago (your own, or an incoming one) is hidden before it is ever drawn, captured, assembled from particles and then revealed. A new row is usually not complete yet when it appears (text not drawn, image still loading, no duration on a voice message), so while the particles fly the row is re-captured every few frames and the particle texture is replaced with the latest picture; the "sending" spinner is left out of the capture.
@@ -171,6 +229,10 @@ Code comments are in Chinese. Some comments in `engine/` mention design notes an
 - Glass behind pop-ups uses a snapshot of the page taken when the pop-up opens, not a live backdrop.
 - The plus card is shorter than WeChat's page: icons and labels are all there, but the row of page dots at the very bottom is cut off (swiping between pages still works).
 - The card glass grows at 0.6× speed while WeChat's own panel still moves underneath at its original speed; the two are not on the same clock.
+- Home top bar: the status-bar strip stays solid; the fade starts below it. The search and "+" balls are only 34dp wide — the two icons' centres are 40dp apart, so anything larger would merge them.
+- The home "+" menu stays where WeChat puts it (below the bar), so the top-right corner is empty while the menu is open.
+- When you pull the home list down to the mini-program panel, WeChat's own second copy of "title, search, +" on the panel's bottom edge is hidden (otherwise it shows through under the top bar in normal use); only the grey edge remains, and tapping it still returns to the home page.
+- The top bar is recognised by its structure in 8.0.78. On a version where it is not found, the bar is left as WeChat draws it.
 - Dialogs that WeChat draws entirely by itself get a glass panel but their buttons cannot be reshaped.
 - Rows whose content is drawn outside the normal view pipeline may come out incomplete in a software snapshot (`send.deep` exists for that case).
 - The particles are drawn on a `TextureView` above the window, and every frame needs WeChat's own main thread to reach the screen. Right after sending a photo or a file WeChat is busy, so the particles drop frames (visible, but not as smooth as for a text message).

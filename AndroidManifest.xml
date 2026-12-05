@@ -1,10 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Stardust（星尘）：一个 Vector / LSPosed 模块。注入微信，把聊天输入栏、底栏和各种弹出界面换成液态玻璃；删东西、发消息、撤回时有粒子动画；内置防撤回（移植自 WeKit，GPL-3.0）。本身没有界面，也不联网。 -->
+<!-- Stardust（星尘）：一个 Vector / LSPosed 模块。注入微信，把聊天输入栏、底栏和各种弹出界面换成液态玻璃；删东西、发消息、撤回时有粒子动画；内置防撤回（移植自 WeKit，GPL-3.0）。
+     自带一个界面（AppActivity）：开场、效果展示、安装检查和冲突检测、声明。不申请任何权限，不联网。 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.xiao.stardust">
 
+    <!-- 只为“检查”页：看微信装没装、是哪个版本，以及几个已知会和星尘碰到一起的模块装没装。别的应用一概看不到。 -->
+    <queries>
+        <package android:name="com.tencent.mm"/>
+        <package android:name="dev.ujhhgtg.wekit"/>
+        <package android:name="moe.ouom.wekit"/>
+        <package android:name="io.github.liuran001.mmliquidglass"/>
+        <package android:name="me.hd.wauxv"/>
+    </queries>
+
     <application
         android:label="星尘"
+        android:icon="@mipmap/icon"
+        android:theme="@style/App"
         android:hasCode="true"
         android:allowBackup="false">
         <meta-data android:name="xposedmodule" android:value="true"/>
@@ -12,5 +24,16 @@
             android:value="微信换上液态玻璃（输入栏、底栏、菜单、对话框、弹出面板）；删除、发消息、撤回时有粒子动画；内置防撤回（移植自 WeKit）。作用域只勾微信，勾完重启微信。 Liquid glass, particle effects and built-in anti-recall (ported from WeKit) for WeChat. Scope: WeChat only; restart WeChat after enabling."/>
         <meta-data android:name="xposedminversion" android:value="82"/>
         <meta-data android:name="xposedscope" android:resource="@array/scope"/>
+
+        <activity
+            android:name=".AppActivity"
+            android:exported="true"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboardHidden|density|fontScale">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
     </application>
 </manifest>

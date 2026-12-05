@@ -2,9 +2,9 @@
 # Build the Stardust module without Gradle (javac + d8 + aapt2 + apksigner). No network needed.
 # 不用 Gradle、不用联网，直接用 SDK 里的工具打包。
 #
-#   ./build.sh            build out/stardust-<version>.apk          只打包
-#   ./build.sh check      compile only                             只查编译
-#   ./build.sh install    build, install over adb (root if available), restart WeChat
+#   bash build.sh            build out/stardust-<version>.apk          只打包
+#   bash build.sh check      compile only                             只查编译
+#   bash build.sh install    build, install over adb (root if available), restart WeChat
 #                         打包、装到已连接的手机、重启微信
 #
 # Needs: JDK 17+, Android SDK with one build-tools version and one platform (android-33 or newer).
