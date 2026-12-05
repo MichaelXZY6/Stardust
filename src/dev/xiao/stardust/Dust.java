@@ -119,6 +119,9 @@ final class Dust {
         /** 倒着放时开头不磨蹭：一上来就看得见粒子、飞得快，越拼越慢（发消息用；不然开头有一小段粒子还是全透明的，像卡了一下）。 */
         boolean brisk;
         int cols, rows, cell;
+        /** 交进来的那张图的大小；所在的画布（中途换图用）。 */
+        int srcW, srcH;
+        Object home;
         long startNs;
         /** 大于 0：碎掉之后，从开始算起过这么多秒飞回来。 */
         float backAt;
@@ -172,6 +175,8 @@ final class Dust {
             while ((float) ((w + cell - 1) / cell) * ((h + cell - 1) / cell) > max) cell++;
         }
         final Item it = new Item();
+        it.srcW = w;
+        it.srcH = h;
         it.cell = cell;
         it.cols = (w + cell - 1) / cell;
         it.rows = (h + cell - 1) / cell;
@@ -311,6 +316,14 @@ final class Dust {
             EGL14.eglSwapBuffers(display, surface);
         }
 
+        /**
+         * 把这一份画布的上下文切成“当前”。几扇窗各有一份画布、共用一条 GL 线程；一份画布关掉时会把“当前”清空，
+         * 这时候别的画布要是不重新切回来，后面画什么都是白画（照样出帧，屏幕上什么都没有）。所以每次动手前都切一下。
+         */
+        boolean current() {
+            return display != EGL14.EGL_NO_DISPLAY && surface != EGL14.EGL_NO_SURFACE && EGL14.eglMakeCurrent(display, surface, surface, context);
+        }
+
         void close() {
             if (display == EGL14.EGL_NO_DISPLAY) return;
             EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
@@ -325,6 +338,7 @@ final class Dust {
     // ================================================================= 盖在窗口上的那张画布
 
     private static final WeakHashMap<View, Stage> STAGES = new WeakHashMap<>();
+    private static int told;
     private static HandlerThread thread;
     private static Handler gl;
     /** 主线程的把手。用到才建：离屏测试那种后台进程里没有主线程。 */
@@ -344,6 +358,13 @@ final class Dust {
     /** 垫在粒子画布下面的一层：把还没被粒子接手的原图原样画着。 */
     private static final class Cover extends View {
         final ArrayList<Item> items = new ArrayList<>();
+        boolean wasHidden;                  // 这扇窗被别的页面盖住过（或者画布是在它被盖着的时候建的）
+
+        @Override
+        protected void onWindowVisibilityChanged(int visibility) {
+            super.onWindowVisibilityChanged(visibility);
+            if (visibility != VISIBLE) wasHidden = true;
+        }
 
         Cover(android.content.Context c) {
             super(c);
@@ -378,6 +399,22 @@ final class Dust {
         final Gl g = new Gl();
         boolean ready, failed, ticking, closed;
         int w, h;
+        volatile boolean lost;                                  // 画布被系统收走过：这一份不能再用
+        int swaps, shown;                                       // 记录用：GL 交了几帧 / 真上屏了几帧
+        volatile int beats;                                     // 记录用：这段时间里应用的主线程走了几帧（它卡住时这个数不涨）
+        long worstGapMs, lastBeatAt;
+        boolean beating;
+        final Choreographer.FrameCallback beat = new Choreographer.FrameCallback() {
+            @Override
+            public void doFrame(long t) {
+                final long now = android.os.SystemClock.uptimeMillis();
+                if (lastBeatAt != 0L) worstGapMs = Math.max(worstGapMs, now - lastBeatAt);
+                lastBeatAt = now;
+                beats++;
+                if (!gone && !following.isEmpty()) Choreographer.getInstance().postFrameCallback(this);
+                else beating = false;
+            }
+        };
 
         Stage(ViewGroup decor) {
             this.decor = decor;
@@ -395,6 +432,16 @@ final class Dust {
             view.setElevation(1000f * density);
             decor.addView(view, new FrameLayout.LayoutParams(full));
             decor.getViewTreeObserver().addOnPreDrawListener(this);
+            if (decor.getWindowVisibility() != View.VISIBLE) cover.wasHidden = true;
+        }
+
+        /**
+         * 这一份画布还能不能用。聊天页被相册、名片、转账那些页面盖住再回来之后，原来那块画布照样“出帧”，可一帧都不上屏：
+         * 2026-12-04 录屏里看到的——发图回到聊天，那一行藏了一秒多，屏幕上一粒粒子都没有，然后整张图直接蹦出来。
+         * 所以窗口被盖过、或者画布被系统收走过，就算它坏了，下次要用时重建一份。
+         */
+        boolean stale() {
+            return gone || lost || cover.wasHidden;
         }
 
         void add(Item it) {
@@ -402,7 +449,14 @@ final class Dust {
                 cover.items.add(it);
                 cover.invalidate();
             }
+            it.home = this;
             if (it.follow != null) following.add(it);
+            if (!beating && it.follow != null) {
+                beating = true;
+                lastBeatAt = 0L;
+                worstGapMs = 0L;
+                Choreographer.getInstance().postFrameCallback(beat);
+            }
             synchronized (waiting) {
                 waiting.add(it);
             }
@@ -454,6 +508,7 @@ final class Dust {
 
         @Override
         public boolean onSurfaceTextureDestroyed(SurfaceTexture st) {
+            lost = true;
             glHandler().post(this::shut);
             return false;                    // 等 GL 线程收拾完再放
         }
@@ -461,6 +516,7 @@ final class Dust {
         /** 主线程：粒子画布换上新的一帧了。已经画进这一帧的，盖片撤掉。 */
         @Override
         public void onSurfaceTextureUpdated(SurfaceTexture st) {
+            shown++;
             if (cover.items.isEmpty()) return;
             boolean any = false;
             for (int i = cover.items.size() - 1; i >= 0; i--) {
@@ -472,6 +528,19 @@ final class Dust {
                 }
             }
             if (any) cover.invalidate();
+        }
+
+        /** GL 线程：这一块还在飞，把它的图换成新拍的一张（见 Dust.refresh）。 */
+        void reload(Item it, Bitmap src) {
+            try {
+                if (closed || !ready || it.tex == 0 || !egl.current()) return;
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, it.tex);
+                GLUtils.texSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, src);
+            } catch (Throwable t) {
+                Main.w("dust: cannot swap the picture: " + t);
+            } finally {
+                src.recycle();
+            }
         }
 
         /** GL 线程：把新交来的收进来，开始出帧。 */
@@ -486,7 +555,7 @@ final class Dust {
                 Main_.H.post(this::remove);
                 return;
             }
-            if (!ready) return;
+            if (!ready || !egl.current()) return;
             synchronized (waiting) {
                 for (int i = 0; i < waiting.size(); i++) {
                     final Item it = waiting.get(i);
@@ -507,6 +576,7 @@ final class Dust {
         public void doFrame(long now) {
             ticking = false;
             if (closed || !ready) return;
+            egl.current();
             g.begin(w, h);
             for (int i = items.size() - 1; i >= 0; i--) {
                 final Item it = items.get(i);
@@ -521,6 +591,11 @@ final class Dust {
                     }
                     g.free(it);
                     items.remove(i);
+                    if (Tune.f("dust.log", 1f) > 0.5f && told++ < 200) {
+                        final int sw = swaps, sh = shown, be = beats;
+                        final long gap = worstGapMs;
+                        Main_.H.post(() -> Main.i("dust: one piece done (" + (it.reverse ? "assembled" : "blown away") + "), canvas has drawn " + sw + " frame(s), " + sh + " reached the screen; the app's own thread ran " + be + " frame(s) meanwhile, longest stall " + gap + " ms"));
+                    }
                     if (!it.reverse) finish(it);
                     Main_.H.post(() -> forget(it));
                 } else if (t >= 0f) {
@@ -529,6 +604,7 @@ final class Dust {
                 }
             }
             egl.swap();
+            swaps++;
             if (!items.isEmpty()) {
                 ticking = true;
                 Choreographer.getInstance().postFrameCallback(this);
@@ -587,6 +663,7 @@ final class Dust {
         void shut() {
             if (closed) return;
             closed = true;
+            egl.current();
             for (int i = 0; i < items.size(); i++) {
                 g.free(items.get(i));
                 if (!(items.get(i).reverse && items.get(i).linger > 0)) finish(items.get(i));
@@ -603,7 +680,12 @@ final class Dust {
         final View root = anchor.getRootView();
         if (!(root instanceof ViewGroup)) return null;
         Stage s = STAGES.get(root);
+        if (s != null && s.stale() && !s.gone) {
+            Main.i("dust: the canvas on this window went stale (window was covered: " + s.cover.wasHidden + ", surface taken away: " + s.lost + "), rebuilding");
+            s.remove();
+        }
         if (s == null || s.gone) {
+            if (root.getWindowVisibility() != View.VISIBLE) return null;      // 窗口不在屏幕上：现在建了也是坏的，等它回来再建
             s = new Stage((ViewGroup) root);
             STAGES.put(root, s);
         }
@@ -783,7 +865,9 @@ final class Dust {
     static void warm(View anchor, long ms) {
         if (!on()) return;
         final Stage s = stage(anchor);
-        if (s != null) s.holdUntil = Math.max(s.holdUntil, android.os.SystemClock.uptimeMillis() + ms);
+        if (s == null) return;
+        s.holdUntil = Math.max(s.holdUntil, android.os.SystemClock.uptimeMillis() + ms);
+        Main_.H.postDelayed(s::idleCheck, ms + 60);     // 备着却一直没用上的：到点拆掉，不在窗口上白留一层
     }
 
     /**
@@ -802,6 +886,21 @@ final class Dust {
      */
     static Item playIn(View anchor, Bitmap bmp, float sx, float sy, View follow, Runnable done) {
         return play(anchor, bmp, sx, sy, IN, follow, done, Tune.f("in.speed", 1.3f), Tune.f("in.spread", 3.2f), Tune.f("in.brisk", 1f) > 0.5f);
+    }
+
+    /**
+     * 粒子还在飞的时候，把这一块的图换成新拍的一张（大小要和原来一样，不一样就不换）。src 交进来就归这里管，用完回收。
+     * 发消息用：新消息刚出现时里面的东西还没齐（字还没画、图还在加载、语音的时长还没出来），先拿当时的样子开演，
+     * 边飞边换成最新的，等拼好的那一刻粒子的样子就是它真正的样子，交接时不跳。
+     */
+    static void refresh(final Item it, final Bitmap src) {
+        if (src == null) return;
+        if (it == null || !(it.home instanceof Stage) || src.getWidth() != it.srcW || src.getHeight() != it.srcH) {
+            src.recycle();
+            return;
+        }
+        final Stage s = (Stage) it.home;
+        glHandler().post(() -> s.reload(it, src));
     }
 
     /** 同上，speed = 快慢的倍数（2 = 快一倍；粒子飞的路也跟着短一半）；spread = 飞多远的倍数（3 = 散开的范围大三倍）。 */

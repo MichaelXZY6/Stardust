@@ -33,6 +33,7 @@ import java.util.LinkedHashSet;
  *
  * 开关：send（0 关）；拼出来的手感和撤回后拼回来共用一套：in.speed 快慢、in.spread 粒子从多大一圈飞进来；send.in = 1 时别人发来的也演；
  *       send.back 从别的页面（相册、名片、转账……）回到聊天后等多久再放，秒；
+ *       send.live 粒子在飞的时候隔多少毫秒重拍一次、把图换成最新的（0 = 不换，只用开头那一张）；
  *       send.deep = 1 时改用“照真画面拍”（Dust.deep），应用自己画的字也拍得到，默认用普通重画；
  *       send.test 拿当前聊天里最新一条试播一遍（不发任何东西）；send.log = 0 关掉“列表变长时怎么判的”那行日志。
  */
@@ -308,8 +309,11 @@ final class Send {
         final long t0 = SystemClock.uptimeMillis();
         View row;
         Dust.Item item;
-        long waited;
-        boolean dead;
+        long waited, lastSig;
+        int w0, h0, swaps, same;
+        boolean dead, redrawn;
+        final ArrayList<View> sp = new ArrayList<>();
+        final Runnable live = this::refresh;
 
         Play(String id) {
             this.id = id;
@@ -381,8 +385,49 @@ final class Send {
                     else got(row == null ? null : Dust.shot(row), "redrawn picture");
                 });
             } else {
-                got(Dust.shot(r), "redrawn picture");
+                got(clean(r), "redrawn picture");
             }
+        }
+
+        /** 拍这一行，“发送中”那个转圈的不拍进去（它一直在转，拍进去就是粒子里冻着一个圈）。 */
+        Bitmap clean(View r) {
+            sp.clear();
+            spinners(r, sp, 0);
+            for (int i = sp.size() - 1; i >= 0; i--) {
+                if (sp.get(i).getTransitionAlpha() < 0.99f) sp.remove(i);       // 本来就被别人藏着的不碰
+                else sp.get(i).setTransitionAlpha(0f);
+            }
+            final Bitmap b = Dust.shot(r);
+            for (View v : sp) v.setTransitionAlpha(1f);
+            sp.clear();
+            return b;
+        }
+
+        /**
+         * 粒子在飞的这一秒里，隔一小会儿重拍一次这一行，变了就把粒子的图换成新的。
+         * 2026-12-04 录屏和存下来的图里看到的：新消息刚出现时，文字气泡里还没有字、语音没有时长和图标、图片还是一块黑底加一个转圈，
+         * 一两百毫秒到半秒之后才齐。原来只在开头拍一张，拼出来的就是个空壳，拼好之后真的内容才“啪”地换上来。
+         * 只对“照控件重画”拍的用；“照真画面拍”的（send.deep = 1）不用这一手，重画会把它拍对的东西换成不全的。
+         */
+        void refresh() {
+            if (dead || item == null) return;
+            final View r = row;
+            if (r != null && r.isAttachedToWindow() && r.getWidth() == w0 && r.getHeight() == h0) {
+                final Bitmap b = clean(r);
+                final long s = sig(b);
+                if (b != null && s != lastSig) {
+                    lastSig = s;
+                    swaps++;
+                    same = 0;
+                    Dust.refresh(item, b);
+                } else if (b != null) {
+                    same++;
+                    b.recycle();
+                }
+            }
+            // 连着两次没变化就放慢：重拍一次要占应用自己那条线程十来毫秒，发图发文件那一刻它本来就忙，别再添乱
+            final long every = (long) Math.max(30f, Tune.f("send.live", 80f));
+            MAIN.postDelayed(live, same >= 2 ? every * 3 : every);
         }
 
         void got(Bitmap b, String how) {
@@ -395,7 +440,16 @@ final class Send {
             }
             final int[] at = new int[2];
             r.getLocationOnScreen(at);
+            if (Tune.f("send.dump", 0f) > 0.5f) {
+                dump(b, r, at);
+                if (Tune.f("send.dump", 0f) > 1.5f) new Timeline(r).run();     // 2 = 再量一遍“画面在第几毫秒变过”（很重，会拖慢这一秒）
+            }
+            w0 = b.getWidth();
+            h0 = b.getHeight();
+            lastSig = sig(b);
+            redrawn = how.startsWith("redrawn");
             item = Dust.playIn(r, b, at[0], at[1], r, () -> end("assembled"));
+            if (item != null && redrawn && Tune.f("send.live", 80f) > 0.5f) MAIN.postDelayed(live, 50);
             if (item == null) {
                 end("no canvas");
                 return;
@@ -406,9 +460,119 @@ final class Send {
         void end(String why) {
             if (dead) return;
             dead = true;
+            MAIN.removeCallbacks(live);
             show();
             plays.remove(this);
             if (!"assembled".equals(why)) Main.i("send: stopped (" + why + ")");
+            else if (redrawn) Main.i("send: assembled; the picture was renewed " + swaps + " time(s) while the particles were flying");
+        }
+    }
+
+    private static int dumps;
+
+    /**
+     * 开发用（send.dump = 1 才做，默认关）：把拍到的这一行存成图，放在应用自己的缓存目录里，好拿出来和屏幕上真的样子对一对。
+     * 只留最近十张。图里是消息的样子，所以默认不存、用完要删。
+     */
+    private static void dump(Bitmap b, View r, int[] at) {
+        try {
+            final Bitmap copy = b.copy(Bitmap.Config.ARGB_8888, false);
+            final java.io.File f = new java.io.File(r.getContext().getCacheDir(), "stardust-send-" + (dumps++ % 10) + ".png");
+            Main.i("send: dump " + f.getName() + ": row " + r.getWidth() + "x" + r.getHeight() + " at " + at[0] + "," + at[1] + ", picture " + b.getWidth() + "x" + b.getHeight());
+            new Thread(() -> {
+                try (java.io.FileOutputStream o = new java.io.FileOutputStream(f)) {
+                    copy.compress(Bitmap.CompressFormat.PNG, 100, o);
+                } catch (Throwable t) {
+                    Main.w("send: dump: " + t);
+                }
+                copy.recycle();
+            }, "stardust-dump").start();
+        } catch (Throwable t) {
+            Main.w("send: dump: " + t);
+        }
+    }
+
+    /** 一张图的粗指纹：隔几个点取一个颜色揉在一起。两张图内容一样指纹就一样。 */
+    static long sig(Bitmap b) {
+        if (b == null) return 0L;
+        final int w = b.getWidth(), h = b.getHeight(), step = 12;
+        final int[] line = new int[w];
+        long x = 1125899906842597L;
+        for (int y = step / 2; y < h; y += step) {
+            b.getPixels(line, 0, w, 0, y, w, 1);
+            for (int i = step / 2; i < w; i += step) x = 31L * x + line[i];
+        }
+        return x;
+    }
+
+    /** 这一行里“转圈、进度”一类的小部件（发送中那个圈）。按类名认：系统的进度条，或者名字里带 Progress / Loading 的。 */
+    static void spinners(View v, ArrayList<View> out, int depth) {
+        if (v.getVisibility() != View.VISIBLE || depth > 12) return;
+        final String n = v.getClass().getName();
+        if (v instanceof android.widget.ProgressBar || n.contains("Progress") || n.contains("Loading")) {
+            out.add(v);
+            return;
+        }
+        if (v instanceof ViewGroup) {
+            final ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) spinners(g.getChildAt(i), out, depth + 1);
+        }
+    }
+
+    /** 开发用（跟着 send.dump 一起开）：新消息出现后的 0.9 秒里，每一帧拍一次这一行，记下“画面在第几毫秒变过”，好知道内容到底多久才齐。只记时刻，不记内容。 */
+    private static final class Timeline implements Runnable {
+        final WeakReference<View> row;
+        final long t0 = SystemClock.uptimeMillis();
+        final StringBuilder all = new StringBuilder(), bare = new StringBuilder();
+        final ArrayList<View> sp = new ArrayList<>();
+        long sigAll, sigBare;
+        int n;
+
+        Timeline(View r) {
+            row = new WeakReference<>(r);
+            final StringBuilder tree = new StringBuilder();
+            tree(r, tree, 0);
+            Main.i("send: dump: what the row is made of:" + tree);
+        }
+
+        static void tree(View v, StringBuilder b, int depth) {
+            if (v.getVisibility() != View.VISIBLE || depth > 9 || b.length() > 1500) return;
+            final String n = v.getClass().getName();
+            b.append(' ').append(depth).append(':').append(n.substring(n.lastIndexOf('.') + 1)).append(' ').append(v.getWidth()).append('x').append(v.getHeight());
+            if (v instanceof ViewGroup) {
+                final ViewGroup g = (ViewGroup) v;
+                for (int i = 0; i < g.getChildCount(); i++) tree(g.getChildAt(i), b, depth + 1);
+            }
+        }
+
+        @Override
+        public void run() {
+            final View r = row.get();
+            final long t = SystemClock.uptimeMillis() - t0;
+            if (r == null || !r.isAttachedToWindow() || t > 900) {
+                Main.i("send: dump: the row's picture changed at (ms after the first shot): " + all + " | with the spinners left out: " + bare + " | " + n + " looks");
+                return;
+            }
+            Bitmap b = Dust.shot(r);
+            long s = sig(b);
+            if (b != null) b.recycle();
+            if (s != sigAll) {
+                sigAll = s;
+                if (all.length() < 300) all.append(t).append(' ');
+            }
+            sp.clear();
+            spinners(r, sp, 0);
+            for (View v : sp) v.setTransitionAlpha(0f);
+            b = Dust.shot(r);
+            for (View v : sp) v.setTransitionAlpha(1f);
+            s = sig(b);
+            if (b != null) b.recycle();
+            if (s != sigBare) {
+                sigBare = s;
+                if (bare.length() < 300) bare.append(t).append(sp.isEmpty() ? " " : "(" + sp.size() + " spinner) ");
+            }
+            n++;
+            r.postOnAnimation(this);
         }
     }
 
