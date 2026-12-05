@@ -88,7 +88,7 @@ final class Popups {
 
     static void hook(Application app) {
         app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
-            @Override public void onActivityResumed(Activity a) { top = a; Volume.Tilt.resume(); Send.resumed(); }
+            @Override public void onActivityResumed(Activity a) { top = a; Volume.Tilt.resume(); Send.resumed(); TopPlus.warm(a); TopBar.resumed(a); }
             @Override public void onActivityDestroyed(Activity a) { if (top == a) top = null; }
             @Override public void onActivityCreated(Activity a, Bundle b) {}
             @Override public void onActivityStarted(Activity a) {}
@@ -151,6 +151,7 @@ final class Popups {
                         Object decor = de.robv.android.xposed.XposedHelpers.getObjectField(w, "mDecorView");
                         final Popup pop = decor == null ? null : BY_ROOT.get(decor);
                         if (pop == null || pop.kind != MENU || pop.exitDone || !pop.entered) return;
+                        TopPlus.close(pop.plus);                // 加号菜单：影子缩回加号（只是添一段，不拦、不拖这次关）
                         // 默认不再拦：把“关菜单”往后拖，会让微信“菜单关了”的收尾排到它后面那一步（比如弹确认框、删消息）之后才跑，
                         // 怀疑就是它让“删掉的消息还留在聊天页上”。pop.exit 设 1 可以临时恢复收起动画做对比
                         if (Tune.f("pop.exit", 0f) < 0.5f) return;
@@ -188,6 +189,11 @@ final class Popups {
         final int kind;
         int pad, animStyle;
         boolean entered, exiting, exitDone, plain;
+        /** 这扇是主页右上角加号的菜单时：那一次点开记下的东西（见 TopPlus）。 */
+        TopPlus.Card plus;
+        /** 加号菜单那块被拿掉的底色（窗拆掉时还回去）；给背后的页面截过图没有。 */
+        Drawable plusBack;
+        boolean captured;
         int setX, setY;
         /** 没有独立底板的对话框（整块自己画的那种）：被抠掉底色的那一层、它的底色、面板在宿主里的范围。 */
         View keyed;
@@ -274,7 +280,6 @@ final class Popups {
         }
 
         void start() {
-            capture();
             root.addOnAttachStateChangeListener(this);
             if (root.isAttachedToWindow()) onViewAttachedToWindow(root);
             if (kind == DIALOG && animStyle != 0) {
@@ -314,6 +319,15 @@ final class Popups {
                 b.getLocationOnScreen(at);
                 android.util.DisplayMetrics dm = b.getResources().getDisplayMetrics();
                 View arrow = arrow(b);
+                // 主页右上角加号的菜单：另有一套“加号自己长成卡片”的动画（TopPlus）。带箭头的要箭头指着那个按钮才算
+                float arrowX = Float.NaN;
+                if (arrow != null) {
+                    int[] aat = new int[2];
+                    arrow.getLocationOnScreen(aat);
+                    arrowX = aat[0] + arrow.getWidth() / 2f;
+                }
+                plus = TopPlus.open(root, b, arrowX);
+                if (plus != null) return;
                 if (arrow != null) {
                     android.graphics.RectF r = new android.graphics.RectF();
                     V.rectIn(arrow, b, r);
@@ -394,6 +408,9 @@ final class Popups {
         @Override
         public void onViewDetachedFromWindow(View v) {
             done = true;
+            TopPlus.detached(plus);
+            if (plusBack != null && panel != null) panel.setBackground(plusBack);
+            plusBack = null;
             if (pieces != null) pieces.release();
             shot.clear();
             if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
@@ -413,6 +430,11 @@ final class Popups {
                 } catch (Throwable t) {
                     Main.w("popup: enter failed", t);
                 }
+            }
+            // 给背后的页面截图：挪到认完“是不是右上角加号菜单”之后——那张菜单的玻璃在页面上，用不着截图（省掉整页拍一张）
+            if ((entered || plain) && plus == null && !captured) {
+                captured = true;
+                capture();
             }
             if (panel != null || tries > 6) return;
             tries++;
@@ -436,6 +458,17 @@ final class Popups {
                 return;
             }
             panel = p;
+            if (plus != null) {
+                // 右上角加号菜单：玻璃是页面上那张会长大的卡片（TopPlus），这里只把微信的底色拿掉，里面的行照旧收拾
+                plusBack = p.getBackground();
+                p.setBackground(null);
+                p.setElevation(0f);
+                clear(p, 0);
+                tidyMenu(p);
+                TopPlus.fit(plus, p);
+                Main.i("popup: plus menu, panel " + p.getClass().getName() + " made clear");
+                return;
+            }
             base = radiiOf(p.getBackground());
             pieces = new Pieces(p, shot);
             p.setBackground(pieces);

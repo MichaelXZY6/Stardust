@@ -45,7 +45,8 @@ import java.util.WeakHashMap;
  *   - 记录存成一个文本文件（一行一个消息编号），不用 MMKV。
  *
  * 和 WeKit 同时装着的时候：谁先看到这条撤回谁管。它先抹掉了类型，这里就不动、也不加自己的标（那条归它）；
- * 这里先抹掉了，它那边看到的就不是撤回、不会再管。所以一条消息只会有一家的记号。想全交给它，把 antirecall 设成 0。
+ * 这里先抹掉了，它那边看到的就不是撤回、不会再管。所以一条消息只会有一家的记号。
+ * 默认是自动档：发现微信里有 WeKit 在跑，这里就不拦，全交给它（见 on()）；antirecall 设成 1 = 不管有没有它都拦，0 = 一律不拦。
  */
 final class AntiRecall {
     private AntiRecall() {}
@@ -64,9 +65,40 @@ final class AntiRecall {
     private static File store;
     private static boolean saving;
 
-    /** 拦不拦撤回（antirecall = 0 关）。关掉之后，已经被这里留住过的消息记号照旧（见 style）。 */
+    /**
+     * 拦不拦撤回。antirecall：0 = 关；1 = 开；负数 = 自动（默认）：微信里有 WeKit 在跑就让给它，没有才自己拦。
+     * 关掉或让出去之后，已经被这里留住过的消息记号照旧（见 style）。
+     */
     static boolean on() {
-        return Tune.f("antirecall", 1f) > 0.5f;
+        final float v = Tune.f("antirecall", -1f);
+        return v < 0f ? !wekit() : v > 0.5f;
+    }
+
+    private static boolean wekitSeen;
+    private static long wekitAt;
+
+    /**
+     * 微信这个进程里有没有 WeKit 在跑。看的是进程的映射表里有没有它的安装包：它的原生库和资源是从安装包里映射进来的
+     * （在作者的手机上看过，WeKit 开着时有十几条）。看到过一次就认定有；没看到的话隔 10 秒才再看一次。
+     * 只知道“它在跑”，不知道它自己的防撤回开没开——它那边关着的话，自动档下两边都不拦。
+     */
+    static boolean wekit() {
+        if (wekitSeen) return true;
+        final long now = android.os.SystemClock.uptimeMillis();
+        if (wekitAt != 0L && now - wekitAt < 10000L) return false;
+        wekitAt = now;
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader("/proc/self/maps"))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                if (line.contains("dev.ujhhgtg.wekit") || line.contains("moe.ouom.wekit")) {
+                    wekitSeen = true;
+                    Main.i("anti-recall: WeKit is running in this process");
+                    break;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return wekitSeen;
     }
 
     static void load(Application app) {

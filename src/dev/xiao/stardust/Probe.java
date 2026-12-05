@@ -34,6 +34,7 @@ final class Probe {
         try {
             IntentFilter f = new IntentFilter("dev.xiao.stardust.DUMP");
             f.addAction("dev.xiao.stardust.SET");
+            f.addAction("dev.xiao.stardust.STATUS");
             app.registerReceiver(new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context c, final Intent i) {
@@ -47,7 +48,21 @@ final class Probe {
                             final float v = i.getFloatExtra("v", 1f);
                             new Handler(Looper.getMainLooper()).post(() -> Recall.test(v));
                         }
+                        else if (i.getBooleanExtra("keep", false)) {
+                            // 要存下来的改动只认星尘自己的应用（安卓 14 起广播能带上发的人是谁；13 上问不到，照收）
+                            final boolean ours = android.os.Build.VERSION.SDK_INT < 34 || "dev.xiao.stardust".equals(getSentFromPackage());
+                            if (ours) Tune.keep(k, i.getFloatExtra("v", Float.NaN));
+                            else Main.w("tune: a saved change from an unknown sender was ignored");
+                        }
                         else Tune.set(k, i.getFloatExtra("v", Float.NaN));
+                        return;
+                    }
+                    if ("dev.xiao.stardust.STATUS".equals(i.getAction())) {
+                        // 星尘的应用来问“模块在微信里跑着吗”：只有主进程答，答案放在这条有序广播的结果里带回去
+                        if (isOrderedBroadcast() && Main.MM.equals(android.app.Application.getProcessName())) {
+                            setResultCode(1);
+                            setResultExtras(status(app));
+                        }
                         return;
                     }
                     int delay = i.getIntExtra("delay", 0);
@@ -57,6 +72,49 @@ final class Probe {
         } catch (Throwable t) {
             Main.w("probe: " + t);
         }
+    }
+
+    /** 给星尘的应用看的现状：模块版本、微信版本、钩子挂没挂上、防撤回归谁、微信里还跑着哪些别的模块、存着哪些开关。不含任何聊天内容。 */
+    static android.os.Bundle status(Context app) {
+        final android.os.Bundle b = new android.os.Bundle();
+        b.putString("version", Main.VERSION);
+        b.putString("build", ChatBar.BUILD);
+        b.putBoolean("hooked", Entry.hooked);
+        try {
+            b.putString("wechat", app.getPackageManager().getPackageInfo(app.getPackageName(), 0).versionName);
+        } catch (Throwable ignored) {
+        }
+        b.putBoolean("wekit", AntiRecall.wekit());
+        b.putBoolean("antirecall", AntiRecall.on());
+        b.putBoolean("tabbar", Tune.f("tabbar", 1f) > 0.5f);
+        b.putStringArrayList("mods", others());
+        b.putBundle("saved", Tune.saved());
+        return b;
+    }
+
+    /**
+     * 微信这个进程里还映射着哪些别的安装包（包名）。别的模块只要带原生库或自己的资源，它的安装包就会出现在映射表里；
+     * 只有代码、没有原生库和资源的模块看不到（星尘自己就是这样）。浏览器内核这类系统组件不算。
+     */
+    static ArrayList<String> others() {
+        final ArrayList<String> out = new ArrayList<>();
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader("/proc/self/maps"))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                final int at = line.indexOf("/data/app/");
+                if (at < 0) continue;
+                final String[] seg = line.substring(at + 10).split("/");
+                String name = seg.length > 0 && seg[0].startsWith("~~") ? (seg.length > 1 ? seg[1] : "") : (seg.length > 0 ? seg[0] : "");
+                final int dash = name.indexOf('-');
+                if (dash > 0) name = name.substring(0, dash);
+                if (name.isEmpty() || out.contains(name) || name.equals(Main.MM) || name.equals("dev.xiao.stardust")) continue;
+                if (name.contains("webview") || name.contains("trichrome") || name.contains("chrome") || name.startsWith("com.google.android.gms")) continue;
+                out.add(name);
+                if (out.size() >= 24) break;
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
     }
 
     /** 这个进程里所有窗口的根视图，从下到上。 */

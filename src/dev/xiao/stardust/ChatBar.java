@@ -128,6 +128,7 @@ final class ChatBar implements ViewTreeObserver.OnPreDrawListener, View.OnAttach
             XposedHelpers.findAndHookMethod(Activity.class, "dispatchTouchEvent", MotionEvent.class, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam p) {
+                    TopBar.touch((Activity) p.thisObject, (MotionEvent) p.args[0]);      // 主页顶栏那几颗玻璃的手感（只旁听）
                     boolean eaten = false;
                     for (int i = 0; i < LIVE.size(); i++) eaten |= LIVE.get(i).touch((MotionEvent) p.args[0]);
                     if (eaten) p.setResult(Boolean.TRUE);        // 这次触摸已经直接交给被挪过的那个控件了，不再走微信自己的分发
