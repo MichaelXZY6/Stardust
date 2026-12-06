@@ -40,7 +40,7 @@ Recorded on the author's phone (OnePlus 9 Pro, WeChat 8.0.78, dark mode). Unrela
 
 ## Download and install
 
-No need to build it yourself: get `stardust-0.1.1.apk` from [Releases](https://github.com/MichaelXZY6/Stardust/releases/latest).
+No need to build it yourself: get `stardust-0.1.2.apk` from [Releases](https://github.com/MichaelXZY6/Stardust/releases/latest).
 
 Requirements: a rooted phone with LSPosed or Vector; Android 13 or newer; WeChat 8.0.78 (on other versions parts may not work, see [Status](#status)).
 
@@ -138,7 +138,7 @@ No Gradle and no network: one shell script that calls `javac`, `d8`, `aapt2`, `z
 Requirements: JDK 17+, an Android SDK with any `build-tools` and a `platforms/android-33` or newer.
 
 ```bash
-bash build.sh         # -> out/stardust-0.1.1.apk
+bash build.sh         # -> out/stardust-0.1.2.apk
 bash build.sh check      # compile only
 bash build.sh install    # build, install over adb, restart WeChat
 ```

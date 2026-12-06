@@ -40,7 +40,7 @@
 
 ## 下载安装
 
-不用自己打包：到 [Releases](https://github.com/MichaelXZY6/Stardust/releases/latest) 下载 `stardust-0.1.1.apk`。
+不用自己打包：到 [Releases](https://github.com/MichaelXZY6/Stardust/releases/latest) 下载 `stardust-0.1.2.apk`。
 
 要求：手机已 root，装好 LSPosed 或 Vector；安卓 13 及以上；微信 8.0.78（别的版本个别功能可能不生效，见“现状”）。
 
@@ -138,7 +138,7 @@
 需要：JDK 17 以上；安卓 SDK，里面有任意一版 `build-tools` 和 `platforms/android-33` 或更新的。
 
 ```bash
-bash build.sh         # 打包 -> out/stardust-0.1.1.apk
+bash build.sh         # 打包 -> out/stardust-0.1.2.apk
 bash build.sh check      # 只查编译
 bash build.sh install    # 打包、用 adb 装到手机、重启微信
 ```
