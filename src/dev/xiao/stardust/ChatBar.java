@@ -388,7 +388,7 @@ final class ChatBar implements ViewTreeObserver.OnPreDrawListener, View.OnAttach
             blob.sheen(i, sheen > 0.01f ? GlassSheen.GLASS : null);
         }
         fills();
-        blob.outline(Ui.dark ? 0 : 0x1F000000);
+        blob.outline(Looks.ring());
         blob.glass.blur(Ui.dpf(Looks.blurDp("bar.blobBlur", GlassBlobMath.BLUR_DP)));     // 引擎默认带 2dp 的糊，磨砂关着时去掉
         blob.merge(Ui.dpf(Tune.f("bar.merge", MERGE_DP)));
     }

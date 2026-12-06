@@ -200,6 +200,16 @@ final class Popups {
         int keyColor;
         android.graphics.RectF box;
         float[] base;
+        /**
+         * dark：这块面板用深色玻璃（跟系统）。inky：浅色模式下，面板原来是深底白字的（长按消息的菜单、右上角加号的菜单）——
+         * 玻璃用浅的，里面微信的白字、白图标改成深色。（作者 2026-12-06：先试过“这种面板白天也用深色玻璃”，他不要：
+         * “你就不可以把那微信的按钮图标改成黑色吗”“做好夜间模式和白天模式的适配”。）toneKnown = 面板原来的底色认得出来。
+         */
+        boolean dark, toneKnown, inky, darkKind;
+        int inkedText, inkedIcons, inkedByApi;
+        boolean inkNoted, inkWatching;
+        /** 看过的图标：当时的那张图、是不是我们上的色（下一帧图没换就不用再画一遍小图来认）。 */
+        final java.util.WeakHashMap<View, Object[]> inkSeen = new java.util.WeakHashMap<>();
 
         Popup(View root, WindowManager.LayoutParams wl, int kind) {
             this.root = root;
@@ -346,7 +356,11 @@ final class Popups {
             b.setPivotY(py);
             GlassSurface.motion(root);
             Spring.of(b, Spring.SCALE).config(k, z).fromTo(from, 1f);
-            Spring.of(b, Spring.ALPHA).config(520f, 1f).fromTo(0f, 1f);
+            // 淡入放在窗的根上，不放在内容那一层：半透明的一层是先画到一张和它一样大的离屏图上再贴出来的，
+            // 画在它外面的玻璃阴影会被这张图的边切成方的——动画那一小会儿面板四角外面是一圈方的灰（作者 2026-12-06：“动画过程中的还在”）。
+            // 根四周留着一圈透明的边，阴影在它里面。
+            b.setAlpha(1f);
+            Spring.of(root, Spring.ALPHA).config(520f, 1f).fromTo(0f, 1f);
         }
 
         /** 菜单上下那个小三角（指着被长按的那条消息）。 */
@@ -368,10 +382,14 @@ final class Popups {
             final View b = body();
             GlassSurface.motion(root);
             Spring.of(b, Spring.SCALE).snap(b.getScaleX());
-            Spring.of(b, Spring.ALPHA).snap(b.getAlpha());
+            Spring.of(root, Spring.ALPHA).snap(root.getAlpha());
             b.animate().cancel();
-            b.animate().scaleX(0.82f).scaleY(0.82f).alpha(0f).setDuration((long) Tune.f("pop.out", 130f))
+            b.animate().scaleX(0.82f).scaleY(0.82f).setDuration((long) Tune.f("pop.out", 130f))
                     .setInterpolator(new android.view.animation.AccelerateInterpolator(1.4f)).withEndAction(end).start();
+            if (root != b) {
+                root.animate().cancel();
+                root.animate().alpha(0f).setDuration((long) Tune.f("pop.out", 130f)).setInterpolator(new android.view.animation.AccelerateInterpolator(1.4f)).start();
+            } else b.animate().alpha(0f);
             root.postDelayed(end, 400);      // 兜底：动画万一没放完（窗被别人先拆了），也一定走到 end
         }
 
@@ -465,21 +483,176 @@ final class Popups {
                 p.setElevation(0f);
                 clear(p, 0);
                 tidyMenu(p);
+                inky = !Ui.dark;
+                inkSoon();
                 TopPlus.fit(plus, p);
                 Main.i("popup: plus menu, panel " + p.getClass().getName() + " made clear");
                 return;
             }
             base = radiiOf(p.getBackground());
+            final int back = colorOf(p.getBackground());
+            toneKnown = (back >>> 24) >= 0x80;
+            dark = Ui.dark;
+            inky = !Ui.dark && (toneKnown ? luma(back) < 110f : true);       // 底色认不出来的：里面有白字就改（ink 里逐个看）
             pieces = new Pieces(p, shot);
+            pieces.tone(dark);
             p.setBackground(pieces);
             p.setClipToOutline(false);
             p.setElevation(0f);                         // 系统的高度阴影照的是原来那块实心底，玻璃自己有阴影
+            unclip(p);
             p.addOnLayoutChangeListener(this);
             place();
             clear(p, 0);
             if (kind == MENU) tidyMenu(p);
+            inkSoon();
             Main.i("popup: glass on " + p.getClass().getName() + " " + p.getWidth() + "x" + p.getHeight()
-                    + " in window " + wl.getTitle());
+                    + " in window " + wl.getTitle() + (dark ? " dark" : " light") + (toneKnown ? " (panel was #" + Integer.toHexString(back) + ")" : " (panel colour unknown)"));
+        }
+
+        /**
+         * 面板往上到窗的每一层都别裁孩子：玻璃的外阴影画在面板外面，被哪一层裁了，面板四个圆角外面就剩一圈方的灰
+         * （深色模式下看不出来，浅色模式下像一圈没抠干净的黑边）。窗四周本来就留了一圈透明的边给它。
+         */
+        void unclip(View p) {
+            for (android.view.ViewParent v = p.getParent(); v instanceof ViewGroup; v = v.getParent()) {
+                ((ViewGroup) v).setClipChildren(false);
+                ((ViewGroup) v).setClipToPadding(false);
+                if (v == root) break;
+            }
+        }
+
+        /** 现在改一遍，过一会儿再改两遍：里面的字和图标可能晚一步才排出来，微信也可能后填颜色。 */
+        void inkSoon() {
+            if (!inky) return;
+            ink();
+            // 菜单开着的时候每一帧开画前都核对一遍：微信重排、重填一行的时候会把字和图标的颜色改回白的
+            // （2026-12-06 日志：主页加号那张四五行的菜单，头 0.4 秒里字被改回去一次、图标两次）
+            if (!inkWatching) {
+                inkWatching = true;
+                final ViewTreeObserver o = root.getViewTreeObserver();
+                o.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+                    @Override
+                    public boolean onPreDraw() {
+                        if (done || !inky || !root.isAttachedToWindow()) {
+                            final ViewTreeObserver now = root.getViewTreeObserver();
+                            if (now.isAlive()) now.removeOnPreDrawListener(this);
+                            inkWatching = false;
+                            return true;
+                        }
+                        ink();
+                        return true;
+                    }
+                });
+            }
+            root.postDelayed(() -> {
+                if (!inkNoted && !done) {
+                    inkNoted = true;
+                    TopPlus.note("popup: light mode, panel was dark: " + inkedText + " text(s) and " + inkedIcons + " icon(s) turned dark ("
+                            + inkedByApi + " icon(s) by setIconColor)");
+                }
+            }, 380);
+        }
+
+        /** 浅色模式下，原来深底白字的面板：白字、白图标改成深色。自己带彩色或深色底的一块（绿色按钮）上面的白字是对的，不动。 */
+        void ink() {
+            if (!inky || done || panel == null || Ui.dark) return;
+            // 底色认不出来的面板：里面头一行字是白的才算“深底白字”那一种（认定一次就算数，后面排出来的白字照改）；
+            // 头一行字是深色的是普通的浅色面板，上面绿色按钮的白字不能动
+            if (!toneKnown && plus == null && !darkKind) {
+                if (!lightText(panel)) return;
+                darkKind = true;
+            }
+            try {
+                ink(panel, 0);
+            } catch (Throwable t) {
+                inky = false;
+                Main.w("popup: ink failed", t);
+            }
+        }
+
+        private void ink(View v, int depth) {
+            if (v.getVisibility() != View.VISIBLE || depth > 16) return;
+            if (v != panel) {
+                final int c = colorOf(v.getBackground());
+                if ((c >>> 24) >= 0x80 && (colorful(c) || luma(c) < 110f)) return;
+            }
+            if (v instanceof android.widget.TextView) {
+                final android.widget.TextView tv = (android.widget.TextView) v;
+                final int col = tv.getCurrentTextColor();
+                if ((col >>> 24) > 0x50 && !colorful(col) && luma(col) > 150f) {
+                    tv.setTextColor(Ui.alpha(0xFF000000, (col >>> 24) / 255f * 0.9f));
+                    inkedText++;
+                }
+                return;
+            }
+            if (v instanceof android.widget.ImageView) {
+                inkIcon((android.widget.ImageView) v);
+                return;
+            }
+            if (v instanceof ViewGroup) {
+                final ViewGroup g = (ViewGroup) v;
+                for (int i = 0; i < g.getChildCount(); i++) ink(g.getChildAt(i), depth + 1);
+            }
+        }
+
+        private static final int INK = 0xE6000000;
+
+        private void inkIcon(android.widget.ImageView iv) {
+            // 微信自己的图标控件（WeImageView）：颜色是它记着、自己上的（8.0.78 里是先画一帧再换色），认它记着的颜色、叫它自己改
+            final java.lang.reflect.Method[] m = iconApi(iv.getClass());
+            if (m != null) {
+                try {
+                    final int cur = (Integer) m[0].invoke(iv);
+                    if (cur == INK) return;
+                    if ((cur >>> 24) > 0x50 && !colorful(cur) && luma(cur) > 150f) {
+                        m[1].invoke(iv, INK);
+                        inkedIcons++;
+                        inkedByApi++;
+                        return;
+                    }
+                    if (cur != 0) return;                     // 它记着的是别的颜色（彩色、深色）：不动
+                } catch (Throwable ignored) {
+                }
+            }
+            // 普通图片：画到小图上认是不是一色的白；同一张图认过就不再认，只看我们上的色还在不在
+            final android.graphics.drawable.Drawable d = iv.getDrawable();
+            final Object[] seen = inkSeen.get(iv);
+            if (seen != null && seen[0] == d) {
+                if (seen[1] == Boolean.TRUE && iv.getColorFilter() == null) iv.setColorFilter(INK, android.graphics.PorterDuff.Mode.SRC_IN);
+                return;
+            }
+            if (seen != null && seen[1] == Boolean.TRUE) iv.clearColorFilter();         // 换了一张图：先按没上色的样子认
+            final boolean white = whitish(iv);
+            inkSeen.put(iv, new Object[]{d, white});
+            if (!white) return;
+            iv.setColorFilter(INK, android.graphics.PorterDuff.Mode.SRC_IN);
+            inkedIcons++;
+        }
+
+        /** 这个图标现在画出来是不是一色的白 / 浅灰（把它画到一张小图上看）。照片、彩色图标、铺满的色块都不算。 */
+        private boolean whitish(android.widget.ImageView iv) {
+            final int w = iv.getWidth(), h = iv.getHeight();
+            if (w <= 0 || h <= 0 || w > Ui.dp(96) || h > Ui.dp(96) || iv.getDrawable() == null) return false;
+            final int k = 3, bw = Math.max(6, w / k), bh = Math.max(6, h / k);
+            final Bitmap bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+            try {
+                final android.graphics.Canvas c = new android.graphics.Canvas(bmp);
+                c.scale(bw / (float) w, bh / (float) h);
+                iv.draw(c);
+                final int[] px = new int[bw * bh];
+                bmp.getPixels(px, 0, bw, 0, 0, bw, bh);
+                int seen = 0, light = 0;
+                for (int p : px) {
+                    if ((p >>> 24) < 0x60) continue;
+                    seen++;
+                    if (!colorful(p) && luma(p) > 150f) light++;
+                }
+                return seen >= 4 && seen < px.length * 0.9f && light >= seen * 0.95f;
+            } catch (Throwable t) {
+                return false;                 // 画不到普通画布上的（硬件位图的照片）：不是图标
+            } finally {
+                bmp.recycle();
+            }
         }
 
         /** 弹出菜单照图收拾：指着消息的小三角不要了（位置留着，窗不跳），面板里两排之间的细线不要了。 */
@@ -507,7 +680,7 @@ final class Popups {
                 View k = g.getChildAt(i);
                 if (k.getBackground() instanceof StateListDrawable && k.getWidth() < panel.getWidth() * 0.6f) {
                     GradientDrawable on = new GradientDrawable();
-                    on.setColor(Ui.dark ? 0x24FFFFFF : 0x14000000);
+                    on.setColor(dark ? 0x24FFFFFF : 0x14000000);
                     on.setCornerRadius(Ui.dpf(Tune.f("menu.keyRadius", 18f)));
                     StateListDrawable sl = new StateListDrawable();
                     int in = Ui.dp(3);
@@ -581,7 +754,10 @@ final class Popups {
             keyed = inner;
             float def = Ui.dpf(Tune.f("panel.radius", 26f));
             base = new float[]{def, def, def, def};
+            toneKnown = true;
+            dark = Ui.dark || luma(keyColor) < 110f;
             pieces = new Pieces(content, shot);
+            pieces.tone(dark);
             content.setBackground(pieces);
             inner.addOnLayoutChangeListener(this);
             place();
@@ -667,6 +843,7 @@ final class Popups {
         @Override
         public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
             if (v == keyed && (r - l != or - ol || b - t != ob - ot)) measureKey(keyed, false);
+            ink();
             place();
         }
 
@@ -712,6 +889,53 @@ final class Popups {
     }
 
     /** 灰阶之外的颜色（绿色按钮、红色警告）留着。 */
+    /** 一块底的颜色（认得出来的那几种：纯色、圆角色块、套了一层边距的、几层叠起来的取最底下认得出的那层）；认不出来是 0。 */
+    static int colorOf(Drawable d) {
+        if (d instanceof ColorDrawable) return ((ColorDrawable) d).getColor();
+        if (d instanceof InsetDrawable) return colorOf(((InsetDrawable) d).getDrawable());
+        if (d instanceof GradientDrawable) {
+            final android.content.res.ColorStateList c = ((GradientDrawable) d).getColor();
+            return c == null ? 0 : c.getDefaultColor();
+        }
+        if (d instanceof LayerDrawable) {
+            final LayerDrawable l = (LayerDrawable) d;
+            for (int i = 0; i < l.getNumberOfLayers(); i++) {
+                final int c = colorOf(l.getDrawable(i));
+                if ((c >>> 24) >= 0x80) return c;
+            }
+        }
+        return 0;
+    }
+
+    private static final java.util.HashMap<Class<?>, java.lang.reflect.Method[]> ICON_API = new java.util.HashMap<>();
+    private static final java.lang.reflect.Method[] NO_API = new java.lang.reflect.Method[0];
+
+    /** 这种图片控件有没有“图标颜色”那一对方法（getIconColor / setIconColor）；没有返回 null。每种控件只查一次。 */
+    static java.lang.reflect.Method[] iconApi(Class<?> c) {
+        java.lang.reflect.Method[] m = ICON_API.get(c);
+        if (m == null) {
+            try {
+                m = new java.lang.reflect.Method[]{c.getMethod("getIconColor"), c.getMethod("setIconColor", int.class)};
+                if (m[0].getReturnType() != int.class) m = NO_API;
+            } catch (Throwable t) {
+                m = NO_API;
+            }
+            ICON_API.put(c, m);
+        }
+        return m.length == 0 ? null : m;
+    }
+
+    /** 亮度，0–255。 */
+    static float luma(int c) {
+        return ((c >> 16) & 255) * 0.299f + ((c >> 8) & 255) * 0.587f + (c & 255) * 0.114f;
+    }
+
+    /** 面板里头一行看得见的字是不是浅色的（白字要配深玻璃）。 */
+    static boolean lightText(View p) {
+        final View t = V.find(p, v -> v instanceof android.widget.TextView && v.getVisibility() == View.VISIBLE && ((android.widget.TextView) v).length() > 0);
+        return t != null && luma(((android.widget.TextView) t).getCurrentTextColor()) > 150f;
+    }
+
     static boolean colorful(int c) {
         int r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
         return Math.max(r, Math.max(g, b)) - Math.min(r, Math.min(g, b)) > 40;

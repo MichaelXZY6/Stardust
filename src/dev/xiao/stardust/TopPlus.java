@@ -177,12 +177,12 @@ final class TopPlus {
 
         // 玻璃：和聊天卡片同一个底色（深色 #1C1C1E / 浅色 #FAFAFA 薄薄一层）；菜单上的字是白的就一定用深的，不然读不清
         final GlassBlob blob = c.blob;
-        final boolean darkFill = Ui.dark || lightText(b);
+        final boolean darkFill = Ui.dark;         // 浅色模式下是浅色玻璃，菜单里微信的白字白图标由 Popups 改成深色
         c.fillTo = darkFill ? Ui.alpha(0xFF1C1C1E, Tune.f("plus.fill", 0.50f)) : Ui.alpha(0xFFFAFAFA, Tune.f("plus.fill", 0.55f));
         c.fillFrom = c.ball ? Looks.barFill() : c.fillTo;
         c.fillNow = c.fillFrom;
         blob.fill(0, c.fillFrom, 1f);
-        blob.outline(darkFill ? 0 : 0x1F000000);
+        blob.outline(darkFill ? 0 : Looks.ring());
         blob.glass.blur(Ui.dpf(Looks.blurDp("bar.blobBlur", GlassBlobMath.BLUR_DP)));
         blob.setVisibility(View.VISIBLE);
         final Runnable grow = () -> {

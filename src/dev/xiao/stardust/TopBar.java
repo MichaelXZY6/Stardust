@@ -147,7 +147,19 @@ final class TopBar implements ViewTreeObserver.OnPreDrawListener, View.OnAttachS
     private int tuneSeen = -1, barH = -1, pressed = -1;
     private long foundAt;
     /** 微信此刻给这一条的底色、平时那种底色的 RGB（-1 = 还没见过）、这一条平时在屏幕上的顶边、现在藏了几成。 */
-    private int wxColor, homeRgb = -1, homeTop = Integer.MAX_VALUE;
+    private int wxColor, homeTop = Integer.MAX_VALUE;
+    /** 微信铺的那块实心颜色本身（它可能一直拿着这一块、自己改它的透明度）；平时在原位时的不透明底色；这一条刚回到原位的时刻；正兜着底。 */
+    private ColorDrawable wx;
+    private int restColor;
+    private long backAt;
+    private boolean held;
+    private String oddBack;
+    private boolean askNoted;
+    private final Drawable.Callback wxWatch = new Drawable.Callback() {
+        @Override public void invalidateDrawable(Drawable who) { bar.invalidate(); }
+        @Override public void scheduleDrawable(Drawable who, Runnable what, long when) {}
+        @Override public void unscheduleDrawable(Drawable who, Runnable what) {}
+    };
     private float hid;
     private int floorNoted = -1;
     /** 现在藏着的那个图标（没有藏着的就是 null）、要藏到多少、正在走的那段渐变。 */
@@ -200,7 +212,7 @@ final class TopBar implements ViewTreeObserver.OnPreDrawListener, View.OnAttachS
             blob.sheen(i, null);
             blob.fill(i, Looks.barFill(), 1f);
         }
-        blob.outline(Ui.dark ? 0 : 0x1F000000);
+        blob.outline(Looks.ring());
         blob.glass.blur(Ui.dpf(Looks.blurDp("bar.blobBlur", GlassBlobMath.BLUR_DP)));
         blob.merge(Ui.dpf(Tune.f("bar.merge", 6f)));
     }
@@ -326,6 +338,7 @@ final class TopBar implements ViewTreeObserver.OnPreDrawListener, View.OnAttachS
         // 只按“挪了多少”认。底色换没换不拿来认：别的页签（通讯录、发现、我）微信也可能给这一条换一种底色，按颜色认会把那几页的标题一起藏掉
         final float h = byMove;
         if (h == hid) return;
+        if (h <= 0f) backAt = SystemClock.uptimeMillis();
         if ((h >= 1f) != (hid >= 1f)) TopPlus.note("top bar: " + (h >= 1f ? "tucked away" : "coming back") + ", moved " + (top - homeTop) + " px, back #" + Integer.toHexString(wxColor));
         hid = h;
         bar.setTransitionAlpha(1f - h);
@@ -425,38 +438,80 @@ final class TopBar implements ViewTreeObserver.OnPreDrawListener, View.OnAttachS
 
     // ---------------------------------------------------------------- 底色：实心的换成淡出的
 
-    /** 微信给这一条铺了实心颜色（它切页面、换深浅色时会重铺）：记下那个颜色，换成我们的淡出层。别的东西（图片底、它自己的渐变）不碰。 */
+    /**
+     * 微信给这一条铺了实心颜色（它切页面、换深浅色时会重铺）：换成我们的淡出层，颜色照它的来。别的东西（图片底、它自己的渐变）不碰。
+     *
+     * 2026-12-06 有人报“顶部栏闪烁”（浅色模式，录屏）：主页小幅下拉、松手弹回原位之后约 0.3 秒，这一条的底色没了，
+     * 后面深色的小程序面板露出来八帧，再变回来。原版在这八帧里顶栏是不透明的，挡着那块面板。当时只在换底色的那一刻抄一次颜色，
+     * 之后微信再改那块颜色的透明度我们就不知道了。现在三样都做：
+     *   1. 微信那块颜色留着引用，每一帧照它此刻的颜色（连透明度）画；它自己变了会叫这一条重画。
+     *   2. 微信要是对着“这一条的背景”直接改透明度（改到的是我们的淡出层）：不照做（一直没照做，照做只会更透），头一回记一行日志备查。
+     *   3. 兜底：这一条刚回到原位的一小段时间里（top.hold 毫秒，默认 900），它要的底色不是平时那种不透明的颜色，
+     *      就先按平时的颜色实心铺着（和原版一个样），记一行日志；过了这段时间还这样就照它的来。
+     * 哪一样起的作用没法在自己的机器上复现确认（作者的机器上不闪）。
+     */
     private void back() {
         final Drawable d = bar.getBackground();
-        if (d == fade) return;
-        if (d instanceof ColorDrawable) {
-            final int was = fade.color;
-            fade.set(((ColorDrawable) d).getColor(), Ui.dpf(Tune.f("top.fade", 18f)));
-            bar.setBackground(fade);
-            wxColor = fade.color;
-            if (homeRgb < 0 && (wxColor >>> 24) == 255) homeRgb = wxColor & 0xFFFFFF;      // 平时的底色：头一个不透明的
-            // 只在颜色换了一种的时候记一行（下拉时微信每帧都在改透明度，不记那些）
-            if ((was & 0xFFFFFF) != (fade.color & 0xFFFFFF) || was == 0) {
-                bar.getLocationOnScreen(at);
-                TopPlus.note("top bar: solid back #" + Integer.toHexString(fade.color) + " -> fade, dark=" + Ui.dark + ", bar top on screen " + at[1]
-                        + " (home " + homeTop + "), own shift " + Math.round(bar.getTranslationY()));
+        if (d != fade) {
+            if (d instanceof ColorDrawable) {
+                if (wx != null) wx.setCallback(null);
+                wx = (ColorDrawable) d;
+                bar.setBackground(fade);
+                wx.setCallback(wxWatch);
+                fade.mul = 255;
+            } else if (d == null) {
+                if (fade.color != 0) bar.setBackground(fade);
+            } else {
+                final String name = d.getClass().getName();
+                if (!name.equals(oddBack)) {
+                    oddBack = name;
+                    TopPlus.note("top bar: back is a " + name + ", left alone");
+                }
+                return;
             }
-        } else if (d == null && fade.color != 0) {
-            bar.setBackground(fade);
         }
+        if (wx == null) return;
+        final int c = wx.getColor();
+        final long now = SystemClock.uptimeMillis();
+        // 只在颜色换了一种的时候记一行（下拉时微信每帧都在改透明度，不记那些）
+        if ((wxColor & 0xFFFFFF) != (c & 0xFFFFFF) || (wxColor == 0 && c != 0)) {
+            bar.getLocationOnScreen(at);
+            TopPlus.note("top bar: solid back #" + Integer.toHexString(c) + " -> fade, dark=" + Ui.dark + ", bar top on screen " + at[1]
+                    + " (home " + homeTop + "), own shift " + Math.round(bar.getTranslationY()));
+        }
+        wxColor = c;
+        if (fade.asked != 255 && !askNoted) {
+            askNoted = true;
+            TopPlus.note("top bar: WeChat set the back's alpha to " + fade.asked + " (not followed)");
+        }
+        final boolean rest = hid <= 0f, plain = (c >>> 24) == 255 && fade.mul == 255;
+        final boolean hold = rest && restColor != 0 && now - backAt < (long) Tune.f("top.hold", 900f)
+                && (!plain || (c & 0xFFFFFF) != (restColor & 0xFFFFFF));
+        if (rest && plain && !hold) restColor = c;
+        if (hold != held) {
+            held = hold;
+            TopPlus.note("top bar: " + (hold ? "back turned #" + Integer.toHexString(c) + " (x" + fade.mul + "/255) " + (now - backAt) + " ms after coming back, holding #"
+                    + Integer.toHexString(restColor) : "hold over, back #" + Integer.toHexString(c) + " (x" + fade.mul + "/255)"));
+        }
+        fade.set(hold ? restColor : c, Ui.dpf(Tune.f("top.fade", 18f)), hold);
+        if (hold) bar.postInvalidateOnAnimation();          // 兜着的时候每帧都来看一眼，时间到了好放手
     }
 
     /** 从上往下淡出去的一层：顶上是原来的实心颜色（和状态栏那一截接上），到这一条的底下再多一点的地方完全透明。 */
     private static final class Fade extends Drawable {
         int color;
+        /** mul：整层再乘的透明度（现在一直是 255）；asked：微信对着这一条的背景要过的透明度（只记着，不照做）；solid = 不淡出，整条实心（兜底时用）。 */
+        int mul = 255, asked = 255;
+        private boolean solid;
         private float extra;
-        private int builtH = -1, builtColor;
-        private final Paint paint = new Paint();
+        private int builtH = -1, builtColor, builtMul = -1;
+        private final Paint paint = new Paint(), flat = new Paint();
 
-        void set(int argb, float extraPx) {
-            if (color == argb && extra == extraPx) return;
+        void set(int argb, float extraPx, boolean solid) {
+            if (color == argb && extra == extraPx && this.solid == solid) return;
             color = argb;
             extra = extraPx;
+            this.solid = solid;
             invalidateSelf();
         }
 
@@ -464,11 +519,17 @@ final class TopBar implements ViewTreeObserver.OnPreDrawListener, View.OnAttachS
         public void draw(Canvas c) {
             final android.graphics.Rect b = getBounds();
             final int h = Math.round(b.height() + extra);
-            if (h <= 0 || (color >>> 24) == 0) return;
-            if (builtH != h || builtColor != color) {
+            if (h <= 0 || (color >>> 24) == 0 || mul <= 0) return;
+            if (solid) {
+                flat.setColor(color);
+                c.drawRect(b, flat);
+                return;
+            }
+            if (builtH != h || builtColor != color || builtMul != mul) {
                 builtH = h;
                 builtColor = color;
-                final float a = (color >>> 24) / 255f;
+                builtMul = mul;
+                final float a = (color >>> 24) / 255f * (mul / 255f);
                 paint.setShader(new LinearGradient(0f, b.top, 0f, b.top + h,
                         new int[]{Ui.alpha(color, a), Ui.alpha(color, a * 0.86f), Ui.alpha(color, a * 0.50f), Ui.alpha(color, 0f)},
                         new float[]{0f, 0.36f, 0.70f, 1f}, Shader.TileMode.CLAMP));
@@ -476,7 +537,11 @@ final class TopBar implements ViewTreeObserver.OnPreDrawListener, View.OnAttachS
             c.drawRect(b.left, b.top, b.right, b.top + h, paint);
         }
 
-        @Override public void setAlpha(int alpha) {}
+        @Override
+        public void setAlpha(int alpha) {
+            asked = alpha;
+        }
+
         @Override public void setColorFilter(ColorFilter cf) {}
         @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     }

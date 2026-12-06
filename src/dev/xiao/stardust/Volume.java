@@ -199,10 +199,10 @@ final class Volume {
         s.setFloatUniform("lightDir", lx, ly);
         s.setFloatUniform("bevel", Ui.dpf(Tune.f("vol.bevel", 5f)), Tune.f("vol.light", dark ? 0.05f : 0.12f),
                 Tune.f("vol.shade", dark ? 0.12f : 0.06f), Tune.f("vol.dome", dark ? 0.025f : 0.04f));
-        s.setFloatUniform("depth", Tune.f("vol.prism", 0.08f), Tune.f("vol.ambient", 0.35f), Tune.f("vol.contour", dark ? 0.26f : 0.10f),
+        s.setFloatUniform("depth", Tune.f("vol.prism", 0.08f), Tune.f("vol.ambient", 0.35f), Tune.f("vol.contour", dark ? 0.26f : 0.03f),
                 Ui.dpf(Tune.f("vol.contourW", 1f)));
         s.setFloatUniform("contact", 0f, Ui.dpf(Tune.f("vol.contactDy", 2f)), GlassBlobMath.shadowSpread(Ui.dpf(Tune.f("vol.contactBlur", 5f))),
-                Tune.f("vol.contact", dark ? 0.30f : 0.14f));
+                Tune.f("vol.contact", dark ? 0.30f : 0.07f));
         s.setFloatUniform("refractionHeight", Ui.dpf(Tune.f("vol.lensH", 15f)));
         s.setFloatUniform("refractionAmount", -Ui.dpf(Tune.f("vol.lensA", 32f)));
         s.setFloatUniform("rimWidth", GlassBlobMath.rimWidth(Ui.dpf(Tune.f("vol.rim", 0.6f))));

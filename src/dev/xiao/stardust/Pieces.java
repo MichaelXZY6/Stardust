@@ -28,6 +28,8 @@ final class Pieces extends Drawable {
     private int n, nn;
     private int tuneSeen = -1;
     private boolean darkSeen;
+    /** 深浅：-1 跟系统，0 浅，1 深（面板原来是深底白字的，白天也用深的）。 */
+    private int tone = -1;
 
     Pieces(View host, GlassSource source) {
         this.host = host;
@@ -36,6 +38,15 @@ final class Pieces extends Drawable {
 
     void begin() {
         nn = 0;
+    }
+
+    /** 这几块玻璃用深的还是浅的（不跟系统）。下一次 end() 生效。 */
+    void tone(boolean dark) {
+        tone = dark ? 1 : 0;
+    }
+
+    private boolean dark() {
+        return tone < 0 ? Ui.dark : tone == 1;
     }
 
     void add(float x, float y, float w, float h, float radius, int kind) {
@@ -64,7 +75,7 @@ final class Pieces extends Drawable {
     }
 
     void end() {
-        boolean same = nn == n && tuneSeen == Tune.generation && darkSeen == Ui.dark;
+        boolean same = nn == n && tuneSeen == Tune.generation && darkSeen == dark();
         for (int i = 0; same && i < nn * STRIDE; i++) same = spec[i] == next[i];
         if (same) return;
         float[] t = spec;
@@ -72,12 +83,12 @@ final class Pieces extends Drawable {
         next = t;
         n = nn;
         tuneSeen = Tune.generation;
-        darkSeen = Ui.dark;
+        darkSeen = dark();
         while (pool.size() < n) pool.add(new GlassSurface(host, source));
         for (int i = 0; i < n; i++) {
             int at = i * STRIDE;
             GlassSurface g = pool.get(i);
-            Looks.apply(g, (int) spec[at + 8]);
+            Looks.apply(g, (int) spec[at + 8], darkSeen);
             g.bounds(spec[at], spec[at + 1], spec[at + 2], spec[at + 3]);
             float r = spec[at + 4];
             boolean even = r == spec[at + 5] && r == spec[at + 6] && r == spec[at + 7];

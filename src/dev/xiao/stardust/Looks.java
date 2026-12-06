@@ -31,22 +31,36 @@ final class Looks {
      * 画在玻璃的表面那一层（已经裁进形状，字和图标在它上面）。
      */
     private static final android.graphics.Paint BEVEL = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-    static final GlassSurface.Painter PANEL_BEVEL = (c, g) -> {
+    static final GlassSurface.Painter PANEL_BEVEL = (c, g) -> bevel(c, g, false), PANEL_BEVEL_DARK = (c, g) -> bevel(c, g, true);
+
+    private static void bevel(android.graphics.Canvas c, GlassSurface g, boolean dark) {
         final float w = g.width(), h = g.height();
         if (w <= 0f || h <= 0f) return;
         final float top = Math.min(h * 0.45f, Ui.dpf(Tune.f("panel.bevel", 28f)));
-        final float a = Tune.f("panel.bevelA", Ui.dark ? 0.05f : 0.14f);
+        final float a = Tune.f("panel.bevelA", dark ? 0.05f : 0.14f);
         BEVEL.setShader(new android.graphics.LinearGradient(0f, 0f, 0f, top, Ui.alpha(0xFFFFFFFF, a), 0x00FFFFFF, android.graphics.Shader.TileMode.CLAMP));
         c.drawRect(0f, 0f, w, top, BEVEL);
-        final float d = Tune.f("panel.domeA", Ui.dark ? 0.025f : 0.03f);
+        final float d = Tune.f("panel.domeA", dark ? 0.025f : 0.03f);
         BEVEL.setShader(new android.graphics.LinearGradient(0f, 0f, 0f, h, new int[]{Ui.alpha(0xFFFFFFFF, d), 0x00FFFFFF, 0x00000000, Ui.alpha(0xFF000000, d * 1.6f)},
                 new float[]{0f, 0.45f, 0.55f, 1f}, android.graphics.Shader.TileMode.CLAMP));
         c.drawRect(0f, 0f, w, h, BEVEL);
         BEVEL.setShader(null);
-    };
+    }
+
+    /**
+     * 浅色模式下每块融合玻璃内沿那圈 1dp 的深色细边：默认不描了（浅色底上看着像一圈没抠干净的黑边）。
+     * 它是每块按自己的形状各描一圈，和着色器里跟着融合轮廓走的那道暗线、阴影叠成两道。bar.ring 给个 0–1 的数能要回来（原来 0.12）。
+     */
+    static int ring() {
+        return Ui.dark ? 0 : Ui.alpha(0xFF000000, Tune.f("bar.ring", 0f));
+    }
 
     static void apply(GlassSurface g, int kind) {
-        final boolean dark = Ui.dark;
+        apply(g, kind, Ui.dark);
+    }
+
+    /** dark：这一块用深色玻璃还是浅色玻璃。一般跟系统；微信有些面板白天也是深底白字（长按消息的菜单），那种要用深的，不然字看不见。 */
+    static void apply(GlassSurface g, int kind, boolean dark) {
         if (kind == Pieces.PANEL) {
             GlassRecipes.dialog(g, dark);
             g.blur(Ui.dpf(blurDp("panel.blur", 5f)));
@@ -58,9 +72,9 @@ final class Looks {
                 g.highlight(GlassSurface.DEFAULT, Ui.dpf(Tune.f("panel.rim", 0.6f)), Ui.dpf(0.3f)).highlightAngle(Tune.f("vol.angle", 55f))
                         .highlightAlpha(Tune.f("panel.rimA", 0.7f));
                 g.innerShadow(Ui.dpf(Tune.f("panel.inner", 9f)), 0f, -Ui.dpf(Tune.f("panel.innerDy", 5f)),
-                        Ui.alpha(0xFF000000, Tune.f("panel.innerA", dark ? 0.24f : 0.10f)));
+                        Ui.alpha(0xFF000000, Tune.f("panel.innerA", dark ? 0.24f : 0.04f)));
                 g.shadow(Ui.dpf(Tune.f("panel.shadow", 14f)), 0f, Ui.dpf(4f), Ui.alpha(0xFF000000, Tune.f("panel.shadowA", dark ? 0.36f : 0.20f)));
-                g.onSurface(PANEL_BEVEL);
+                g.onSurface(dark ? PANEL_BEVEL_DARK : PANEL_BEVEL);
             } else {
                 g.onSurface(null);
             }
