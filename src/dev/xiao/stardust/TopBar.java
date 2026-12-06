@@ -149,6 +149,7 @@ final class TopBar implements ViewTreeObserver.OnPreDrawListener, View.OnAttachS
     /** 微信此刻给这一条的底色、平时那种底色的 RGB（-1 = 还没见过）、这一条平时在屏幕上的顶边、现在藏了几成。 */
     private int wxColor, homeRgb = -1, homeTop = Integer.MAX_VALUE;
     private float hid;
+    private int floorNoted = -1;
     /** 现在藏着的那个图标（没有藏着的就是 null）、要藏到多少、正在走的那段渐变。 */
     private View veiled;
     private float veilTo = 1f;
@@ -310,6 +311,17 @@ final class TopBar implements ViewTreeObserver.OnPreDrawListener, View.OnAttachS
         bar.getLocationOnScreen(at);
         final int top = at[1];
         if (top < homeTop) homeTop = top;
+        // “平时的位置”不会比状态栏的下沿还高。2026-12-05 作者：“有时候顶部栏不显示，但是点还点得到”——这一条被微信往上挪过一下
+        // （或者冷启动时状态栏那一截还没算进来，它先在最顶上露了一面），那个更高的位置被记成了“平时的位置”，
+        // 之后它回到原位就一直被当成“往下挪走了”藏着（当时查到：它在原位、透明度是 0、玻璃是藏着的）。
+        final int floor = restFloor();
+        if (homeTop < floor) {
+            if (floorNoted != floor) {
+                floorNoted = floor;
+                TopPlus.note("top bar: rest line was " + homeTop + ", held at the status bar's edge " + floor);
+            }
+            homeTop = floor;
+        }
         final float byMove = Math.max(0f, Math.min(1f, (top - homeTop) / Ui.dpf(24f)));
         // 只按“挪了多少”认。底色换没换不拿来认：别的页签（通讯录、发现、我）微信也可能给这一条换一种底色，按颜色认会把那几页的标题一起藏掉
         final float h = byMove;
@@ -363,6 +375,18 @@ final class TopBar implements ViewTreeObserver.OnPreDrawListener, View.OnAttachS
         if (t != null) {
             t.setTransitionAlpha(0f);
             if (changed) TopPlus.note("top bar: the twin title row in the list is hidden (" + t.getClass().getSimpleName() + " " + t.getWidth() + "x" + t.getHeight() + (base != null ? ", next to TaskBarBottomView" : ", by plus_icon") + ")");
+        }
+    }
+
+    /** 状态栏的下沿（它此刻藏着也算它的高度）；问不到就是 0。 */
+    private int restFloor() {
+        try {
+            final android.view.WindowInsets wi = bar.getRootWindowInsets();
+            if (wi == null) return 0;
+            if (android.os.Build.VERSION.SDK_INT >= 30) return wi.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.statusBars()).top;
+            return wi.getStableInsetTop();
+        } catch (Throwable t) {
+            return 0;
         }
     }
 
