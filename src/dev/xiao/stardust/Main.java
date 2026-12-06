@@ -12,7 +12,7 @@ final class Main {
 
     static final String TAG = "Stardust";
     static final String MM = "com.tencent.mm";
-    static final String VERSION = "0.1.0";
+    static final String VERSION = "0.1.1";
     static Context app;
     static ClassLoader loader;
 
