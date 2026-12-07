@@ -17,8 +17,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION_CODE=3
-VERSION_NAME=0.1.2
+VERSION_CODE=4
+VERSION_NAME=0.1.3
 
 SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
 if [ -z "$SDK" ]; then

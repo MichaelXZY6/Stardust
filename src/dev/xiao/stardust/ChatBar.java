@@ -1517,6 +1517,7 @@ final class ChatBar implements ViewTreeObserver.OnPreDrawListener, View.OnAttach
         rawPrev = raw;
         final boolean on = Tune.f("card", 1f) > 0.5f, imeUp = ime();
         final View vis = P >= 1f ? panelChild() : null;          // 亮着的那块面板；没有 = 那一格只是给键盘占位
+        if (vis != null) LogSend.offer(vis);                    // 和作者的聊天里，加号面板多一格“上传完整日志”
         final boolean falling = P < pPrev - 0.5f;
         if (falling) fallAt = now;
         if (Math.abs(P - pPrev) > 0.5f || vis != visPrev) stillAt = now;
